@@ -10,9 +10,9 @@ Schema source of truth: `backend/prisma/schema.prisma` (19 models).
 | SemanticDescription | LLM-enhanced description (versioned) | → Endpoint |
 | McpServer | Generated MCP server configuration | → McpTool[], OpenapiSource |
 | McpTool | MCP tool definition | → AgentMcpBinding[] |
-| Agent | Router/Specialist Agent | → AgentMcpBinding[], RouterMapping[], LlmConfig |
+| Agent | Single ReAct Agent definition (`agent_type` deprecated, runtime ignores it) | → AgentMcpBinding[], RouterMapping[], LlmConfig |
 | AgentMcpBinding | Agent↔McpTool N:M | → Agent, McpTool |
-| RouterMapping | Intent → Specialist routing | → Agent (router), Agent (target) |
+| RouterMapping | Deprecated (Router/Specialist removed, ADR-7); kept for compatibility, unused by code | → Agent (router), Agent (target) |
 | LlmConfig | Multi-provider model configuration | → LlmModelAssignment[] |
 | LlmModelAssignment | UsageType → LlmConfig | semantic_enhancement/agent_reasoning/intent_classification |
 | Session | Conversation session | → Message[], Agent |
