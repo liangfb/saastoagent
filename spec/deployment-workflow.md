@@ -233,6 +233,31 @@ The script automatically:
 > mcp-runtime image). For a fresh cluster, bootstrap base resources first with
 > `deploy-k8s.sh` — see [Section 0](#0-required-configuration-files).
 
+### 2.1 Local smoke test (no cluster)
+
+Before deploying — and at the end of every upgrade phase — verify that the
+images build and boot locally:
+
+```bash
+export PATH="/opt/homebrew/opt/node@24/bin:$PATH"   # Node 24 (Homebrew keg-only)
+(cd backend && npm ci)                               # needed for `prisma db push`
+podman machine start                                 # if using Podman
+./infra/scripts/local-smoke.sh                       # prints "SMOKE OK"
+```
+
+The script builds `backend`, `frontend` and `mcp-runtime` (`--platform
+linux/amd64`; slow on Apple Silicon because of emulation), starts
+`postgres:16-alpine` + `redis:7-alpine`, initialises the schema with
+`prisma db push` (the migration chain has no baseline migration, so
+`migrate deploy` cannot build an empty database), runs the three containers
+and probes `/health` (backend, frontend) and `/healthz` (mcp-runtime). All its
+containers are named `am-smoke-*` and are removed on exit, including after a
+failed run. Ports used on the host: 55432, 56379, 18000, 18001, 18080.
+
+> The backend reads Redis from two places — `REDIS_URL` (cache / pub-sub) and
+> `REDIS_HOST` + `REDIS_PORT` (BullMQ, `core.module.ts`) — so any environment
+> must set all three (the K8s secret template already does).
+
 ---
 
 ## 3. Step-by-Step Deployment

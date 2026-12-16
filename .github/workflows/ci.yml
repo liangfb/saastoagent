@@ -70,3 +70,15 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+
+  images:
+    name: Image build (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [backend, frontend, mcp-runtime]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image (no push)
+        run: docker build --platform linux/amd64 -t ci/${{ matrix.service }}:${{ github.sha }} ${{ matrix.service }}
