@@ -15,12 +15,51 @@ describe('McpToolRegistrar', () => {
     } as any;
     const registrar = new McpToolRegistrar();
     const tool = registrar.toMastraTool(fakeClient, def);
-    const result = await (tool as any).execute({ context: { status: 'open' } });
+    const result = await (tool as any).execute({ status: 'open' }, {});
     expect(fakeClient.callTool).toHaveBeenCalledWith({
       name: 'list_orders',
       arguments: { status: 'open' },
     });
     expect(result.content[0].text).toBe('{"ok":1}');
+  });
+
+  describe('Mastra 1.x execute signature (tool input is the first argument)', () => {
+    const makeClient = () =>
+      ({ callTool: jest.fn(async () => ({ content: [] })) }) as any;
+
+    it('passes the validated tool input to callTool as arguments (Mastra 1.x execute signature)', async () => {
+      const fakeClient = makeClient();
+      const tool = new McpToolRegistrar().toMastraTool(fakeClient, def);
+      await (tool as any).execute({ status: 'open' }, {});
+      expect(fakeClient.callTool).toHaveBeenCalledWith({
+        name: 'list_orders',
+        arguments: { status: 'open' },
+      });
+    });
+
+    it('sends an empty object when the tool is called without arguments', async () => {
+      const fakeClient = makeClient();
+      const tool = new McpToolRegistrar().toMastraTool(fakeClient, def);
+      await (tool as any).execute({}, {});
+      expect(fakeClient.callTool).toHaveBeenCalledWith({ name: 'list_orders', arguments: {} });
+    });
+
+    it('passes through a business parameter literally named "context"', async () => {
+      const fakeClient = makeClient();
+      const withContextParam: RegistrarToolDef = {
+        ...def,
+        inputSchema: {
+          type: 'object',
+          properties: { context: { type: 'string' }, status: { type: 'string' } },
+        },
+      };
+      const tool = new McpToolRegistrar().toMastraTool(fakeClient, withContextParam);
+      await (tool as any).execute({ context: 'billing', status: 'open' }, {});
+      expect(fakeClient.callTool).toHaveBeenCalledWith({
+        name: 'list_orders',
+        arguments: { context: 'billing', status: 'open' },
+      });
+    });
   });
 
   it('invokes onBefore and onSuccess hooks on successful tool call', async () => {
@@ -33,7 +72,7 @@ describe('McpToolRegistrar', () => {
       onError: jest.fn(),
     };
     const tool = new McpToolRegistrar().toMastraTool(fakeClient, def, hooks);
-    await (tool as any).execute({ context: { status: 'open' } });
+    await (tool as any).execute({ status: 'open' }, {});
     expect(hooks.onBefore).toHaveBeenCalledWith(
       expect.objectContaining({ toolName: 'list_orders', args: { status: 'open' } }),
     );
@@ -59,7 +98,7 @@ describe('McpToolRegistrar', () => {
       onError: jest.fn(),
     };
     const tool = new McpToolRegistrar().toMastraTool(fakeClient, def, hooks);
-    await expect((tool as any).execute({ context: {} })).rejects.toThrow('upstream down');
+    await expect((tool as any).execute({}, {})).rejects.toThrow('upstream down');
     expect(hooks.onError).toHaveBeenCalledWith(
       expect.objectContaining({ toolName: 'list_orders', error: err }),
     );
@@ -74,7 +113,7 @@ describe('McpToolRegistrar', () => {
       }),
     };
     const tool = new McpToolRegistrar().toMastraTool(fakeClient, def, hooks);
-    await expect((tool as any).execute({ context: {} })).rejects.toThrow('quota exceeded');
+    await expect((tool as any).execute({}, {})).rejects.toThrow('quota exceeded');
     expect(fakeClient.callTool).not.toHaveBeenCalled();
   });
 
@@ -90,7 +129,7 @@ describe('McpToolRegistrar', () => {
     };
     const tool = new McpToolRegistrar().toMastraTool(fakeClient, def, hooks);
 
-    await expect((tool as any).execute({ context: {} })).rejects.toThrow('output denied by policy');
+    await expect((tool as any).execute({}, {})).rejects.toThrow('output denied by policy');
     expect(fakeClient.callTool).toHaveBeenCalledTimes(1);
     expect(hooks.onError).toHaveBeenCalledWith(
       expect.objectContaining({ toolName: 'list_orders' }),

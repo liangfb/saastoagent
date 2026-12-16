@@ -41,8 +41,10 @@ export class McpToolRegistrar {
       id: def.toolName,
       description: def.description,
       inputSchema,
-      execute: async ({ context }) => {
-        const args = (context ?? {}) as Record<string, unknown>;
+      // Mastra 1.x calls execute(inputData, context): the first argument is the
+      // validated tool input itself (the 0.x `{ context }` wrapper is gone).
+      execute: async (input) => {
+        const args = (input ?? {}) as Record<string, unknown>;
         const start = Date.now();
         try {
           await hooks.onBefore?.({ toolName: def.toolName, args });
