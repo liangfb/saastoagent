@@ -167,6 +167,15 @@ kubectl get nodes
 kubectl get pods -n "${K8S_NAMESPACE}"
 ```
 
+**Cluster access.** Terraform (`infra/eks.tf`) grants `AmazonEKSClusterAdminPolicy`
+only to the identity that ran `terraform apply` (the IAM user `fengbiao`). On
+2026-12-16 a second access entry was added **outside Terraform** for the IAM
+Identity Center role `AWSReservedSSO_AdministratorAccess_79c6196c89eab914`
+(cluster scope, `AmazonEKSClusterAdminPolicy`) so SSO sessions can run
+`kubectl`. Do not run `terraform apply` from an SSO session without first
+pinning the deployer principal: `data.aws_caller_identity.current.arn` would
+resolve to the SSO session and Terraform would try to replace the deployer entry.
+
 ### 1.4 ECR Login
 
 ```bash
