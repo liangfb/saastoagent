@@ -38,7 +38,8 @@ cleanup() {
   ids="$("${CLI}" ps -aq --filter "name=^${PREFIX}" 2>/dev/null || true)"
   if [ -n "${ids}" ]; then
     # shellcheck disable=SC2086
-    "${CLI}" rm -f ${ids} >/dev/null 2>&1 || true
+    # -v: also drop the anonymous volumes postgres/redis images declare
+    "${CLI}" rm -f -v ${ids} >/dev/null 2>&1 || true
   fi
 }
 
@@ -73,15 +74,22 @@ trap cleanup EXIT
 
 for svc in backend frontend mcp-runtime; do
   log "building ${svc} (${CLI}, linux/amd64)..."
-  "${CLI}" build --platform linux/amd64 -t "localhost/${PREFIX}${svc}:latest" "${PROJECT_ROOT}/${svc}" >/dev/null \
-    || fail "" "image build failed for ${svc}"
+  build_log="$(mktemp -t am-smoke-build.XXXXXX)"
+  if ! "${CLI}" build --platform linux/amd64 -t "localhost/${PREFIX}${svc}:latest" "${PROJECT_ROOT}/${svc}" >"${build_log}" 2>&1; then
+    log "last 50 lines of the ${svc} build:"
+    tail -n 50 "${build_log}"
+    rm -f "${build_log}"
+    fail "" "image build failed for ${svc}"
+  fi
+  rm -f "${build_log}"
 done
 
 log "starting postgres + redis..."
 "${CLI}" run -d --name "${PREFIX}postgres" -p "${PG_PORT}:5432" \
   -e POSTGRES_PASSWORD="${PG_PASSWORD}" -e POSTGRES_DB=agentic_mesh postgres:16-alpine >/dev/null
 "${CLI}" run -d --name "${PREFIX}redis" -p "${REDIS_PORT}:6379" redis:7-alpine >/dev/null
-wait_for postgres "postgres" "${CLI}" exec "${PREFIX}postgres" pg_isready -U postgres -d agentic_mesh
+# -h 127.0.0.1: probe TCP — the first-boot init server only listens on the Unix socket
+wait_for postgres "postgres" "${CLI}" exec "${PREFIX}postgres" pg_isready -h 127.0.0.1 -U postgres -d agentic_mesh
 
 log "initialising schema (prisma db push)..."
 (cd "${PROJECT_ROOT}/backend" && DATABASE_URL="${DB_URL_HOST}" npx prisma db push --skip-generate >/dev/null) \

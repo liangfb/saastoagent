@@ -251,8 +251,9 @@ linux/amd64`; slow on Apple Silicon because of emulation), starts
 `prisma db push` (the migration chain has no baseline migration, so
 `migrate deploy` cannot build an empty database), runs the three containers
 and probes `/health` (backend, frontend) and `/healthz` (mcp-runtime). All its
-containers are named `am-smoke-*` and are removed on exit, including after a
-failed run. Ports used on the host: 55432, 56379, 18000, 18001, 18080.
+containers are named `am-smoke-*` and are removed (with their anonymous
+volumes) before start and on exit, including after a failed run; a failed image
+build prints the last 50 lines of its build output. Ports used on the host: 55432, 56379, 18000, 18001, 18080.
 
 > The backend reads Redis from two places — `REDIS_URL` (cache / pub-sub) and
 > `REDIS_HOST` + `REDIS_PORT` (BullMQ, `core.module.ts`) — so any environment

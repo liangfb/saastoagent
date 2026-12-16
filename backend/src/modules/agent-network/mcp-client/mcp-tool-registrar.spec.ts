@@ -44,6 +44,21 @@ describe('McpToolRegistrar', () => {
       expect(fakeClient.callTool).toHaveBeenCalledWith({ name: 'list_orders', arguments: {} });
     });
 
+    it('sends an empty object when Mastra passes undefined input', async () => {
+      const fakeClient = makeClient();
+      const tool = new McpToolRegistrar().toMastraTool(fakeClient, def);
+      await (tool as any).execute(undefined, {});
+      expect(fakeClient.callTool).toHaveBeenCalledWith({ name: 'list_orders', arguments: {} });
+    });
+
+    it('sends an empty object when the tool schema has no type and Mastra passes null', async () => {
+      const fakeClient = makeClient();
+      const untypedDef: RegistrarToolDef = { ...def, inputSchema: {} };
+      const tool = new McpToolRegistrar().toMastraTool(fakeClient, untypedDef);
+      await (tool as any).execute(null, {});
+      expect(fakeClient.callTool).toHaveBeenCalledWith({ name: 'list_orders', arguments: {} });
+    });
+
     it('passes through a business parameter literally named "context"', async () => {
       const fakeClient = makeClient();
       const withContextParam: RegistrarToolDef = {
