@@ -14,7 +14,7 @@
 #   --mcp-runtime-only Build + push the mcp-runtime image only (no rollout; the
 #                      backend deploys it on demand — Regenerate affected MCP
 #                      servers afterwards to pick up the new image)
-#   --skip-build     Skip Docker build and push (only update K8s Deployment)
+#   --skip-build     Skip image build and push (only update K8s Deployment)
 #   --skip-migrate   Skip database migration detection and execution
 #   --tag <tag>      Use the specified tag (defaults to git short SHA)
 #   --help           Show help information
@@ -28,6 +28,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 K8S_DIR="${SCRIPT_DIR}/../k8s"
 ENV_FILE="${SCRIPT_DIR}/../.env"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# Container CLI helper (docker or podman; override with CONTAINER_CLI=...).
+. "${SCRIPT_DIR}/lib/container-cli.sh"
 # Service directories live at the repo root (no src/ wrapper)
 SRC_DIR="${PROJECT_ROOT}"
 
@@ -178,12 +180,17 @@ SUMMARY_DEPLOYED=()
 log_info "=== Step 0: Pre-flight checks ==="
 
 # Check required tools
-for CMD in aws kubectl docker git; do
+for CMD in aws kubectl git; do
   if ! command -v ${CMD} &> /dev/null; then
     log_error "${CMD} is not installed, please install it first"
     exit 1
   fi
 done
+if ! resolve_container_cli; then
+  log_error "A container CLI (docker or podman) is required; set CONTAINER_CLI to override"
+  exit 1
+fi
+log_info "Container CLI: ${CONTAINER_CLI}"
 log_success "Required tools are ready"
 
 # Verify AWS identity. When AWS_ACCOUNT_ID is pinned in infra/.env, enforce it
@@ -218,15 +225,15 @@ else
 fi
 
 # ============================================================
-# Step 1: Docker build and push
+# Step 1: Image build and push
 # ============================================================
 if [ "${SKIP_BUILD}" = false ]; then
-  log_info "=== Step 1: Build and push Docker images ==="
+  log_info "=== Step 1: Build and push images (${CONTAINER_CLI}) ==="
 
   # ECR login
   log_info "Logging in to ECR..."
   aws ecr get-login-password --region "${REGION}" | \
-    docker login --username AWS --password-stdin "${REGISTRY}" 2>/dev/null
+    "${CONTAINER_CLI}" login --username AWS --password-stdin "${REGISTRY}" 2>/dev/null
   log_success "ECR login succeeded"
 
   build_and_push() {
@@ -234,15 +241,15 @@ if [ "${SKIP_BUILD}" = false ]; then
     local CONTEXT_DIR=$2
 
     log_info "Building ${IMAGE_NAME} (--platform linux/amd64)..."
-    docker build --platform linux/amd64 \
+    "${CONTAINER_CLI}" build --platform linux/amd64 \
       -t "${REGISTRY}/agentic-mesh/${IMAGE_NAME}:${TAG}" \
       -t "${REGISTRY}/agentic-mesh/${IMAGE_NAME}:latest" \
       "${CONTEXT_DIR}"
     SUMMARY_BUILT+=("${IMAGE_NAME}:${TAG}")
 
     log_info "Pushing ${IMAGE_NAME}..."
-    docker push "${REGISTRY}/agentic-mesh/${IMAGE_NAME}:${TAG}"
-    docker push "${REGISTRY}/agentic-mesh/${IMAGE_NAME}:latest"
+    "${CONTAINER_CLI}" push "${REGISTRY}/agentic-mesh/${IMAGE_NAME}:${TAG}"
+    "${CONTAINER_CLI}" push "${REGISTRY}/agentic-mesh/${IMAGE_NAME}:latest"
     SUMMARY_PUSHED+=("${IMAGE_NAME}:${TAG}")
 
     log_success "${IMAGE_NAME} build and push complete"
@@ -270,19 +277,19 @@ if [ "${SKIP_BUILD}" = false ]; then
     # there is no `kubectl set image`. Its repo name has no agentic-mesh/ prefix.
     MCP_RT_IMAGE="${REGISTRY}/agentic-mesh-dev-mcp-runtime"
     log_info "Building mcp-runtime (--platform linux/amd64)..."
-    docker build --platform linux/amd64 \
+    "${CONTAINER_CLI}" build --platform linux/amd64 \
       -t "${MCP_RT_IMAGE}:${TAG}" -t "${MCP_RT_IMAGE}:latest" \
       "${SRC_DIR}/mcp-runtime"
     SUMMARY_BUILT+=("mcp-runtime:${TAG}")
     log_info "Pushing mcp-runtime..."
-    docker push "${MCP_RT_IMAGE}:${TAG}"
-    docker push "${MCP_RT_IMAGE}:latest"
+    "${CONTAINER_CLI}" push "${MCP_RT_IMAGE}:${TAG}"
+    "${CONTAINER_CLI}" push "${MCP_RT_IMAGE}:latest"
     SUMMARY_PUSHED+=("mcp-runtime:${TAG}")
     log_success "mcp-runtime build and push complete"
     log_warn "mcp-runtime updated — Regenerate affected MCP servers (or restart their pods) to pick up the new :latest image."
   fi
 else
-  log_warn "Skipping Docker build and push (--skip-build)"
+  log_warn "Skipping image build and push (--skip-build)"
 fi
 
 # ============================================================

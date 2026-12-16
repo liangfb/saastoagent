@@ -125,10 +125,23 @@ NS="${K8S_NAMESPACE}"
 ```bash
 aws --version            # AWS CLI v2
 kubectl version --client # kubectl
-docker --version         # Docker Desktop (must be running)
-node --version           # Node.js 18+ (for Prisma migrations)
+docker --version         # Docker Desktop (must be running) — or Podman, see below
+node --version           # Node.js 24 LTS (see .nvmrc; for Prisma migrations)
 npx prisma --version     # Prisma CLI
 ```
+
+**Docker or Podman.** The deploy scripts pick the container CLI via
+`infra/scripts/lib/container-cli.sh`: `CONTAINER_CLI` if set (e.g.
+`CONTAINER_CLI=podman ./infra/scripts/deploy-test-env.sh`), otherwise `docker`,
+then `podman`. Podman on macOS needs a running machine first:
+
+```bash
+podman machine init --cpus 4 --memory 8192 --disk-size 60   # once
+podman machine start
+```
+
+Podman accepts the same `login` / `build --platform linux/amd64` / `push`
+commands used below; substitute `podman` for `docker` when running them by hand.
 
 ### 1.2 AWS Credentials
 
