@@ -15,7 +15,7 @@ import { SessionsService } from './sessions.service';
 import { ZodValidationPipe } from '../../core/pipes/zod-validation.pipe';
 import { Public } from '../../core/decorators/public.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
-import { createSessionSchema } from './dto/session.dto';
+import { createSessionSchema, sendMessageSchema, type SendMessageDto } from './dto/session.dto';
 
 // All routes are protected by the global JwtAuthGuard except the SSE stream
 // (opted out with @Public()), since EventSource cannot send an Authorization
@@ -58,7 +58,7 @@ export class SessionsController {
   sendMessage(
     @CurrentUser('sub') userId: string,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: any,
+    @Body(new ZodValidationPipe(sendMessageSchema)) dto: SendMessageDto,
   ) {
     return this.service.sendMessage(id, dto, userId);
   }

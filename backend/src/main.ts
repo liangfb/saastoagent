@@ -9,6 +9,9 @@ import { PrismaExceptionFilter } from './core/filters/prisma-exception.filter';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  // On SIGTERM (rolling deploys) close BullMQ workers first so a terminating
+  // pod stops picking up jobs that the new version should process.
+  app.enableShutdownHooks();
 
   // Pino logger
   app.useLogger(app.get(Logger));

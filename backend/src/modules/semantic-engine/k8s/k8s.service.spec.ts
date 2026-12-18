@@ -8,7 +8,7 @@ jest.mock('@kubernetes/client-node', () => ({
   AppsV1Api: jest.fn(),
 }));
 
-import { K8sService } from './k8s.service';
+import { K8sService, isClusterConfigured } from './k8s.service';
 
 describe('K8sService.getPodLogs', () => {
   function withCore(core: Record<string, jest.Mock>) {
@@ -72,5 +72,43 @@ describe('K8sService.deleteByLabel', () => {
     const apps = { listNamespacedDeployment: list('mcp-a'), deleteNamespacedDeployment: forbidden };
     const core = { listNamespacedConfigMap: list(), listNamespacedSecret: list(), listNamespacedService: list(), deleteNamespacedConfigMap: ok(), deleteNamespacedSecret: ok(), deleteNamespacedService: ok() };
     await expect(svcWith(apps, core).deleteByLabel('agentic-mesh', 'sel')).rejects.toThrow(/forbidden/);
+  });
+});
+
+describe('K8sService without a configured cluster (local dev)', () => {
+  it('treats deleteByLabel as a no-op instead of failing', async () => {
+    const svc = new K8sService();
+    (svc as any).clusterConfigured = false;
+    const list = jest.fn(async () => {
+      throw new Error('connect ECONNREFUSED 127.0.0.1:443');
+    });
+    (svc as any).apps = { listNamespacedDeployment: list };
+    (svc as any).core = {
+      listNamespacedConfigMap: list,
+      listNamespacedSecret: list,
+      listNamespacedService: list,
+    };
+    await expect(svc.deleteByLabel('agentic-mesh', 'sel')).resolves.toBeUndefined();
+    expect(list).not.toHaveBeenCalled();
+  });
+});
+
+describe('isClusterConfigured', () => {
+  it('is false for the client library fallback used when no kubeconfig exists', () => {
+    expect(isClusterConfigured({ name: 'cluster', server: 'http://localhost:8080' }, false)).toBe(false);
+  });
+
+  it('is false when there is no current cluster', () => {
+    expect(isClusterConfigured(null, false)).toBe(false);
+  });
+
+  it('is true for a real kubeconfig cluster', () => {
+    expect(
+      isClusterConfigured({ name: 'arn:aws:eks:us-west-2:1:cluster/dev', server: 'https://ABC.eks.amazonaws.com' }, false),
+    ).toBe(true);
+  });
+
+  it('is true inside a pod regardless of kubeconfig', () => {
+    expect(isClusterConfigured(null, true)).toBe(true);
   });
 });

@@ -10,6 +10,20 @@ import {
   V1Pod,
 } from '@kubernetes/client-node';
 
+/**
+ * Whether there is a real cluster to talk to. Without a kubeconfig the client
+ * library silently falls back to `http://localhost:8080` (name `cluster`), which
+ * in local dev is nothing at all, so that fallback counts as "not configured".
+ */
+export function isClusterConfigured(
+  cluster: { name?: string; server?: string } | null | undefined,
+  inCluster: boolean,
+): boolean {
+  if (inCluster) return true;
+  if (!cluster) return false;
+  return !(cluster.name === 'cluster' && cluster.server === 'http://localhost:8080');
+}
+
 @Injectable()
 export class K8sService {
   private readonly logger = new Logger(K8sService.name);
@@ -26,7 +40,17 @@ export class K8sService {
     }
     this.core = this.kc.makeApiClient(CoreV1Api);
     this.apps = this.kc.makeApiClient(AppsV1Api);
+    // Outside a cluster without a kubeconfig (local dev) there is nothing to
+    // manage; cleanup then becomes a no-op instead of a connection error.
+    const inCluster = Boolean(process.env.KUBERNETES_SERVICE_HOST);
+    // Test doubles of KubeConfig may not implement getCurrentCluster: assume configured.
+    this.clusterConfigured =
+      typeof this.kc.getCurrentCluster !== 'function' ||
+      isClusterConfigured(this.kc.getCurrentCluster(), inCluster);
   }
+
+  /** False when running outside a cluster with no kubeconfig context. */
+  private clusterConfigured: boolean;
 
   async applyConfigMap(ns: string, cm: V1ConfigMap): Promise<void> {
     const name = cm.metadata?.name;
@@ -92,6 +116,7 @@ export class K8sService {
    * already deleted; any other failure is surfaced to the caller.
    */
   async deleteByLabel(ns: string, labelSelector: string): Promise<void> {
+    if (!this.clusterConfigured) return;
     const names = async (list: Promise<{ items: Array<{ metadata?: { name?: string } }> }>) =>
       (await list).items.map((i) => i.metadata?.name).filter((n): n is string => Boolean(n));
     const ignore404 = (p: Promise<unknown>) =>
