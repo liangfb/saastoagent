@@ -22,6 +22,7 @@ import { MastraClientService } from '../shared/mastra-client.service';
 import { createReActAgentInstance } from '../agent-network/agents/react.agent';
 import { SessionStreamBroker } from './session-stream.broker';
 import { ExecutionContextManager, ExecutionLimitExceededError } from './execution-context.manager';
+import { HISTORY_LIMIT, toConversationHistory } from './conversation-history';
 import { LangfuseService } from '../observability/langfuse.service';
 import { AuditLogService } from '../observability/audit-log.service';
 import { hashForAudit, sanitizeForAudit } from '../observability/audit-log.utils';
@@ -120,6 +121,14 @@ export class SessionsService {
     if (!session.agent) throw new BadRequestException('Session has no agent assigned');
     const llmConfig = await this.resolveAgentLlmConfig(session.agent.llmConfig);
 
+    // Recent turns of this session, read before this turn's message is stored.
+    const priorRows = await this.prisma.message.findMany({
+      where: { sessionId },
+      orderBy: { createdAt: 'desc' },
+      take: HISTORY_LIMIT,
+      select: { role: true, content: true },
+    });
+
     const userMessage = await this.prisma.message.create({
       data: { sessionId, role: 'user', content: dto.content },
     });
@@ -195,7 +204,11 @@ export class SessionsService {
         input: dto.content,
       });
 
-      const result = await (agent as any).generateLegacy(dto.content);
+      const conversation = toConversationHistory([
+        ...[...priorRows].reverse(),
+        { role: 'user', content: dto.content },
+      ]);
+      const result = await (agent as any).generateLegacy(conversation);
       const responseText: string = result.text ?? '';
 
       generation.end({ output: responseText, usage: (result as any).usage });

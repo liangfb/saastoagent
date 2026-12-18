@@ -56,6 +56,7 @@ function makePrismaMock() {
     },
     message: {
       create: jest.fn(async ({ data }) => ({ id: `msg-${Math.random()}`, ...data })),
+      findMany: jest.fn<Promise<any[]>, any[]>(async () => []),
     },
     executionContext: {
       update: jest.fn(async () => undefined),
@@ -270,6 +271,28 @@ describe('SessionsService.sendMessage', () => {
     const run = svc.sendMessage('s1', { content: 'hi' }, 'u1');
     await expect(run).rejects.toBeInstanceOf(BadRequestException);
     await expect(run).rejects.toThrow(/Select a model on the Agents page/);
+  });
+
+  it('passes prior turns of the session to the agent', async () => {
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1', userId: 'u1',
+      agent: { id: 'a1', name: 'Sales', agentType: 'specialist', systemPrompt: 'x', llmConfig: { provider: 'anthropic', modelId: 'm' } },
+    });
+    // findMany returns newest first (orderBy createdAt desc)
+    prisma.message.findMany.mockResolvedValue([
+      { role: 'assistant', content: 'SO-2024-00123 is the only confirmed order' },
+      { role: 'user', content: 'List the confirmed orders' },
+    ]);
+    reactAgent.generateLegacy.mockResolvedValue({ text: 'SO-2024-00123', toolCalls: [], usage: {} });
+    await svc.sendMessage('s1', { content: 'Which of those has the highest total?' }, 'u1');
+    expect(prisma.message.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { sessionId: 's1' }, orderBy: { createdAt: 'desc' }, take: 20 }),
+    );
+    expect(reactAgent.generateLegacy.mock.calls.at(-1)[0]).toEqual([
+      { role: 'user', content: 'List the confirmed orders' },
+      { role: 'assistant', content: 'SO-2024-00123 is the only confirmed order' },
+      { role: 'user', content: 'Which of those has the highest total?' },
+    ]);
   });
 
   it('rethrows HttpExceptions from the agent run unchanged', async () => {
