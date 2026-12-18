@@ -5,6 +5,7 @@ import { AppModule } from './app.module';
 import { ResponseTransformInterceptor } from './core/interceptors/response-transform.interceptor';
 import { LoggingInterceptor } from './core/interceptors/logging.interceptor';
 import { HttpExceptionFilter } from './core/filters/http-exception.filter';
+import { AllExceptionsFilter } from './core/filters/all-exceptions.filter';
 import { PrismaExceptionFilter } from './core/filters/prisma-exception.filter';
 
 async function bootstrap() {
@@ -20,7 +21,9 @@ async function bootstrap() {
   app.useGlobalInterceptors(new ResponseTransformInterceptor(), new LoggingInterceptor());
 
   // Global exception filters
-  app.useGlobalFilters(new HttpExceptionFilter(), new PrismaExceptionFilter());
+  // AllExceptionsFilter first: Nest tries global filters in reverse order, so the
+  // specific HTTP / Prisma filters still handle their own exceptions.
+  app.useGlobalFilters(new AllExceptionsFilter(), new HttpExceptionFilter(), new PrismaExceptionFilter());
 
   // CORS: defaults to allowing ALL origins when CORS_ORIGINS is unset/empty
   // (origin: true reflects the request origin — equivalent to allow-all, and
