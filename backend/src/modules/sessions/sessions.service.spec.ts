@@ -42,7 +42,7 @@ jest.mock('langfuse', () => {
 import { SessionsService } from './sessions.service';
 import { SessionStreamBroker } from './session-stream.broker';
 import { ExecutionContextManager, ExecutionLimitExceededError } from './execution-context.manager';
-import { BadGatewayException, ForbiddenException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { AuditLogService } from '../observability/audit-log.service';
 import { ObservabilityService } from '../observability/observability.service';
 import { createReActAgentInstance } from '../agent-network/agents/react.agent';
@@ -65,6 +65,9 @@ function makePrismaMock() {
     },
     agentMcpBinding: {
       findMany: jest.fn<Promise<any[]>, any[]>(async () => []),
+    },
+    llmModelAssignment: {
+      findUnique: jest.fn<Promise<any>, any[]>(async () => null),
     },
   };
 }
@@ -242,6 +245,31 @@ describe('SessionsService.sendMessage', () => {
     await expect(run).rejects.toThrow(/The agent could not complete this request: boom\. Trace ID: /);
     expect(events.map((e) => e.type)).toContain('error');
     expect(contexts.terminate).toHaveBeenCalled();
+  });
+
+  it('uses the agent_reasoning assignment when the agent has no model', async () => {
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1', userId: 'u1',
+      agent: { id: 'a1', name: 'Sales', agentType: 'specialist', systemPrompt: 'x', llmConfig: null },
+    });
+    prisma.llmModelAssignment.findUnique.mockResolvedValue({ llmConfig: { provider: 'bedrock', modelId: 'assigned-model' } });
+    reactAgent.generateLegacy.mockResolvedValue({ text: 'ok', toolCalls: [], usage: {} });
+    await svc.sendMessage('s1', { content: 'hi' }, 'u1');
+    expect(prisma.llmModelAssignment.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { usageType: 'agent_reasoning' } }),
+    );
+    expect(mastra.resolveModel).toHaveBeenCalledWith('bedrock', 'assigned-model');
+  });
+
+  it('returns an actionable 400 when no model is configured anywhere', async () => {
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1', userId: 'u1',
+      agent: { id: 'a1', name: 'Sales', agentType: 'specialist', systemPrompt: 'x', llmConfig: null },
+    });
+    prisma.llmModelAssignment.findUnique.mockResolvedValue(null);
+    const run = svc.sendMessage('s1', { content: 'hi' }, 'u1');
+    await expect(run).rejects.toBeInstanceOf(BadRequestException);
+    await expect(run).rejects.toThrow(/Select a model on the Agents page/);
   });
 
   it('rethrows HttpExceptions from the agent run unchanged', async () => {

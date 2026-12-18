@@ -118,9 +118,7 @@ export class SessionsService {
       throw new NotFoundException(`Session ${sessionId} not found`);
     }
     if (!session.agent) throw new BadRequestException('Session has no agent assigned');
-    if (!session.agent.llmConfig) {
-      throw new BadRequestException('Agent has no LLM config assigned');
-    }
+    const llmConfig = await this.resolveAgentLlmConfig(session.agent.llmConfig);
 
     const userMessage = await this.prisma.message.create({
       data: { sessionId, role: 'user', content: dto.content },
@@ -186,14 +184,14 @@ export class SessionsService {
       });
 
       const model = this.mastra.resolveModel(
-        session.agent.llmConfig.provider,
-        session.agent.llmConfig.modelId,
+        llmConfig.provider,
+        llmConfig.modelId,
       );
       const agent = createReActAgentInstance(session.agent.name, model, systemPrompt, mastraTools);
 
       const generation = trace.generation({
         name: `${session.agent.name}.generate`,
-        model: `${session.agent.llmConfig.provider}:${session.agent.llmConfig.modelId}`,
+        model: `${llmConfig.provider}:${llmConfig.modelId}`,
         input: dto.content,
       });
 
@@ -495,6 +493,24 @@ export class SessionsService {
     if (decision.effect === 'deny') {
       throw new PolicyDeniedError(phase, decision);
     }
+  }
+
+  /**
+   * The agent's own model wins; otherwise fall back to the model assigned to
+   * "agent reasoning" on the Models page (UI-created agents often have none).
+   */
+  private async resolveAgentLlmConfig<T extends { provider: string; modelId: string }>(
+    agentConfig: T | null | undefined,
+  ): Promise<T> {
+    if (agentConfig) return agentConfig;
+    const assignment = await this.prisma.llmModelAssignment.findUnique({
+      where: { usageType: 'agent_reasoning' },
+      include: { llmConfig: true },
+    });
+    if (assignment?.llmConfig) return assignment.llmConfig as unknown as T;
+    throw new BadRequestException(
+      'No model is configured for this agent. Select a model on the Agents page, or assign one to "Agent reasoning" on the Models page.',
+    );
   }
 
   // ============================================================
