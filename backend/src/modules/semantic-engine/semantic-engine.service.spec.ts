@@ -15,7 +15,7 @@ jest.mock('@kubernetes/client-node', () => ({
   V1Pod: jest.fn(),
 }));
 
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { SemanticEngineService } from './semantic-engine.service';
 
 const ID = '11111111-1111-1111-1111-111111111111';
@@ -391,5 +391,49 @@ describe('SemanticEngineService.stopMcpServer', () => {
       where: { id: ID },
       data: { status: 'stopped', errorMessage: null },
     });
+  });
+});
+
+describe('SemanticEngineService.deleteOpenapiSource', () => {
+  function makeDeleteService(opts: { servers?: Array<{ id: string }>; destroyRejects?: Error } = {}) {
+    const calls: string[] = [];
+    const prisma = {
+      openapiSource: {
+        findUnique: jest.fn(async () => ({ id: 'src1', name: 'Sales', _count: { endpoints: 0, mcpServers: 0 } })),
+        delete: jest.fn(async () => { calls.push('source.delete'); return { id: 'src1' }; }),
+      },
+      mcpServer: {
+        findMany: jest.fn(async () => opts.servers ?? []),
+      },
+    };
+    const deployer = {
+      destroy: opts.destroyRejects
+        ? jest.fn(async () => { calls.push('destroy'); throw opts.destroyRejects; })
+        : jest.fn(async ({ mcpServerId }: { mcpServerId: string }) => { calls.push(`destroy:${mcpServerId}`); }),
+    };
+    const svc = new SemanticEngineService(prisma as any, {} as any, {} as any, {} as any, {} as any, deployer as any);
+    return { svc, prisma, deployer, calls };
+  }
+
+  it("destroys every MCP server's K8s resources before deleting the source", async () => {
+    const { svc, deployer, calls } = makeDeleteService({ servers: [{ id: 'm1' }, { id: 'm2' }] });
+    await expect(svc.deleteOpenapiSource('src1')).resolves.toEqual({ deleted: true });
+    expect(deployer.destroy).toHaveBeenCalledWith({ mcpServerId: 'm1', namespace: 'agentic-mesh' });
+    expect(deployer.destroy).toHaveBeenCalledWith({ mcpServerId: 'm2', namespace: 'agentic-mesh' });
+    expect(calls).toEqual(['destroy:m1', 'destroy:m2', 'source.delete']);
+  });
+
+  it('does not delete the source when K8s cleanup fails', async () => {
+    const { svc, prisma } = makeDeleteService({ servers: [{ id: 'm1' }], destroyRejects: new Error('k8s api down') });
+    await expect(svc.deleteOpenapiSource('src1')).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(svc.deleteOpenapiSource('src1')).rejects.toThrow(/the API was not deleted/);
+    expect(prisma.openapiSource.delete).not.toHaveBeenCalled();
+  });
+
+  it('deletes a source that has no MCP servers', async () => {
+    const { svc, deployer, prisma } = makeDeleteService({ servers: [] });
+    await expect(svc.deleteOpenapiSource('src1')).resolves.toEqual({ deleted: true });
+    expect(deployer.destroy).not.toHaveBeenCalled();
+    expect(prisma.openapiSource.delete).toHaveBeenCalledWith({ where: { id: 'src1' } });
   });
 });
