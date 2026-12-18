@@ -5,6 +5,7 @@ import SwaggerParser from '@apidevtools/swagger-parser';
 import { AsyncTaskStatus, type Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { AsyncTasksService } from '../../async-tasks/async-tasks.service';
+import { componentSchemaNames, toStorableSchema } from './schema-utils';
 
 interface ParseJobData {
   sourceId: string;
@@ -45,15 +46,19 @@ export class OpenapiParseProcessor extends WorkerHost {
       // edited URL is picked up rather than reusing a previously stored spec.
       let rawApi: any;
       let api: any;
+      // Dereference (not just bundle) so tools see the real request/response
+      // shapes instead of dangling `#/components/...` $refs. Recursive schemas
+      // become object cycles here; toStorableSchema() cuts them before storing.
+      const deref = (spec: any) => SwaggerParser.dereference(spec) as Promise<any>;
       if (source.sourceType === 'manual' && source.rawSpec) {
         rawApi = JSON.parse(JSON.stringify(source.rawSpec));
-        api = (await SwaggerParser.bundle(JSON.parse(JSON.stringify(source.rawSpec)))) as any;
+        api = await deref(JSON.parse(JSON.stringify(source.rawSpec)));
       } else if (source.sourceUrl) {
         rawApi = (await SwaggerParser.parse(source.sourceUrl)) as any;
-        api = (await SwaggerParser.bundle(source.sourceUrl)) as any;
+        api = await deref(source.sourceUrl);
       } else if (source.rawSpec) {
         rawApi = JSON.parse(JSON.stringify(source.rawSpec));
-        api = (await SwaggerParser.bundle(JSON.parse(JSON.stringify(source.rawSpec)))) as any;
+        api = await deref(JSON.parse(JSON.stringify(source.rawSpec)));
       } else {
         throw new Error('Source has neither stored spec nor sourceUrl');
       }
@@ -61,6 +66,9 @@ export class OpenapiParseProcessor extends WorkerHost {
 
       await this.prisma.endpoint.deleteMany({ where: { openapiSourceId: sourceId } });
 
+      const schemaNames = componentSchemaNames(api);
+      const storable = (schema: unknown) =>
+        (schema == null ? null : toStorableSchema(schema, schemaNames)) as Prisma.InputJsonValue;
       const paths = api.paths ?? {};
       const methods = ['get', 'post', 'put', 'patch', 'delete', 'options', 'head'];
       let created = 0;
@@ -84,8 +92,8 @@ export class OpenapiParseProcessor extends WorkerHost {
               operationId: op.operationId ?? null,
               summary: op.summary ?? null,
               originalDescription: op.description ?? null,
-              requestSchema: (requestBody ?? null) as Prisma.InputJsonValue,
-              responseSchema: (responseBody ?? null) as Prisma.InputJsonValue,
+              requestSchema: storable(requestBody),
+              responseSchema: storable(responseBody),
             },
           });
 
@@ -99,7 +107,7 @@ export class OpenapiParseProcessor extends WorkerHost {
                 dataType: param.schema?.type ?? null,
                 required: Boolean(param.required),
                 originalDescription: param.description ?? null,
-                schemaDetail: (param.schema ?? null) as Prisma.InputJsonValue,
+                schemaDetail: storable(param.schema),
               },
             });
           }

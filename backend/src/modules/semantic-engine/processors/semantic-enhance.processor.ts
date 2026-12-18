@@ -13,7 +13,7 @@ interface EnhanceJobData {
   taskId: string;
 }
 
-const SYSTEM_PROMPT = `You are an API semantic enhancement assistant. Given an OpenAPI endpoint definition, produce a rich, business-oriented description that will help an LLM Agent decide when to use this API.
+export const SYSTEM_PROMPT = `You are an API semantic enhancement assistant. Given an OpenAPI endpoint definition, produce a rich, business-oriented description that will help an LLM Agent decide when to use this API.
 
 Respond with ONLY a JSON object matching this schema (no markdown fences, no prose):
 {
@@ -25,7 +25,17 @@ Respond with ONLY a JSON object matching this schema (no markdown fences, no pro
   "usageExamples": [
     { "scenario": "Natural-language user request that would trigger this endpoint", "arguments": { "example": "value" } }
   ]
-}`;
+}
+
+Only describe parameters, values and capabilities that appear in the definition. Never invent enum values, fields or behaviours that are not in it.`;
+
+/** " allowed: a | b" for enum-constrained schemas (incl. nullable anyOf/oneOf), else "". */
+function allowedValues(schema: any): string {
+  if (!schema || typeof schema !== 'object') return '';
+  const variants = [schema, ...(schema.anyOf ?? []), ...(schema.oneOf ?? [])];
+  const values = variants.flatMap((v: any) => (Array.isArray(v?.enum) ? v.enum : []));
+  return values.length ? ` allowed: ${values.join(' | ')}` : '';
+}
 
 @Processor('semantic-enhance')
 export class SemanticEnhanceProcessor extends WorkerHost {
@@ -166,7 +176,7 @@ export class SemanticEnhanceProcessor extends WorkerHost {
         ? `Parameters:\n${endpoint.parameters
             .map(
               (p: any) =>
-                `  - ${p.name} (${p.location}, ${p.dataType ?? 'unknown'}${p.required ? ', required' : ''}): ${p.originalDescription ?? ''}`,
+                `  - ${p.name} (${p.location}, ${p.dataType ?? 'unknown'}${p.required ? ', required' : ''}): ${p.originalDescription ?? ''}${allowedValues(p.schemaDetail)}`,
             )
             .join('\n')}`
         : '',
