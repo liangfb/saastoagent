@@ -4,6 +4,7 @@ import { createMcpClient } from './mcp-client.factory';
 
 interface CacheEntry {
   client: Client;
+  endpointUrl: string;
   lastUsed: number;
 }
 
@@ -26,12 +27,18 @@ export class McpClientService implements OnModuleDestroy {
   async getOrCreate(sessionId: string, mcpServerId: string, endpointUrl: string): Promise<Client> {
     const k = this.key(sessionId, mcpServerId);
     const hit = this.cache.get(k);
-    if (hit) {
+    if (hit && hit.endpointUrl === endpointUrl) {
       hit.lastUsed = Date.now();
       return hit.client;
     }
+    if (hit) {
+      // Same server id, new address (e.g. the source was renamed and
+      // regenerated): the old Service is gone, so reconnect.
+      this.cache.delete(k);
+      await hit.client.close().catch(() => undefined);
+    }
     const client = await createMcpClient(endpointUrl);
-    this.cache.set(k, { client, lastUsed: Date.now() });
+    this.cache.set(k, { client, endpointUrl, lastUsed: Date.now() });
     return client;
   }
 

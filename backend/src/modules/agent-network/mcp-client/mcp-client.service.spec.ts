@@ -1,5 +1,6 @@
 jest.mock('./mcp-client.factory', () => ({
-  createMcpClient: jest.fn(async () => ({
+  createMcpClient: jest.fn(async (url: string) => ({
+    url,
     close: jest.fn(async () => undefined),
   })),
 }));
@@ -35,5 +36,18 @@ describe('McpClientService', () => {
     await svc.closeSession('s1');
     await svc.getOrCreate('s1', 'm1', 'http://x/mcp');
     expect(createMcpClient).toHaveBeenCalledTimes(3);
+  });
+
+  it('returns the cached client for the same session, server and URL', async () => {
+    const a = await svc.getOrCreate('s1', 'm1', 'http://x/mcp');
+    expect(await svc.getOrCreate('s1', 'm1', 'http://x/mcp')).toBe(a);
+  });
+
+  it('reconnects when the server moved to a new URL (source renamed + regenerated)', async () => {
+    const old = (await svc.getOrCreate('s1', 'm1', 'http://mcp-old:8080/mcp')) as any;
+    const fresh = (await svc.getOrCreate('s1', 'm1', 'http://mcp-new:8080/mcp')) as any;
+    expect(fresh.url).toBe('http://mcp-new:8080/mcp');
+    expect(old.close).toHaveBeenCalled();
+    expect(await svc.getOrCreate('s1', 'm1', 'http://mcp-new:8080/mcp')).toBe(fresh);
   });
 });
