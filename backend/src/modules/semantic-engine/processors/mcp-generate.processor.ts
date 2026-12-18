@@ -74,13 +74,14 @@ export class McpGenerateProcessor extends WorkerHost {
       const servers = await this.prisma.mcpServer.findMany({
         where: { openapiSourceId: sourceId },
         orderBy: { createdAt: 'desc' },
-        include: { tools: true },
+        include: { tools: { include: { _count: { select: { agentBindings: true } } } } },
       });
       const [current, ...stale] = servers;
       for (const old of stale) {
         // Legacy duplicates: keep only the newest server for the source.
+        // deleteMany: an overlapping run may already have removed it.
         await this.deployer.destroy({ mcpServerId: old.id, namespace: k8sNamespace() });
-        await this.prisma.mcpServer.delete({ where: { id: old.id } });
+        await this.prisma.mcpServer.deleteMany({ where: { id: old.id } });
       }
 
       const llmConfig = await this.llmConfigService
@@ -113,111 +114,144 @@ export class McpGenerateProcessor extends WorkerHost {
       }
       const serverName = server.name;
 
-      await this.asyncTasks.updateProgress(taskId, { progress: 20 });
-
-      // Prefer the stored base URL (set for manual specs / explicit override),
-      // falling back to deriving it from the sourceUrl.
-      const serverBaseUrl = source.baseUrl ?? extractUpstreamBaseUrl(source.sourceUrl);
-
-      const endpointIds = new Set(endpoints.map((e) => e.id));
-      const existingTools = current?.tools ?? [];
-      const toolByEndpoint = new Map(
-        existingTools
-          .filter((t) => t.endpointId && endpointIds.has(t.endpointId))
-          .map((t) => [t.endpointId!, t]),
-      );
-      const removedToolIds = existingTools
-        .filter((t) => !t.endpointId || !endpointIds.has(t.endpointId))
-        .map((t) => t.id);
-      if (removedToolIds.length > 0) {
-        // The operation left the spec: its tool (and bindings to it) go too.
-        await this.prisma.mcpTool.deleteMany({ where: { id: { in: removedToolIds } } });
-      }
-      const usedNames = new Set<string>([...toolByEndpoint.values()].map((t) => t.toolName));
-
+      // From here on the server row is ours: any failure marks it failed
+      // instead of leaving it stuck in 'generating'.
       let toolsCreated = 0;
       let toolsUpdated = 0;
-      const toolManifests: ToolManifest[] = [];
-
-      for (const endpoint of endpoints) {
-        const semantic = endpoint.semanticDescriptions[0];
-        const inputSchema = buildInputSchema(endpoint.parameters, endpoint.requestSchema);
-        const outputSchema = (endpoint.responseSchema ?? null) as Prisma.InputJsonValue;
-        const existingTool = toolByEndpoint.get(endpoint.id);
-
-        let toolName: string;
-        let enabled: boolean;
-        let description: string;
-        if (existingTool) {
-          // Keep id, name and enable flag; refresh what the spec/semantics drive.
-          toolName = existingTool.toolName;
-          enabled = existingTool.enabledInMcp;
-          description = semantic
-            ? `${semantic.enhancedSummary}\n\n${semantic.enhancedDescription}`
-            : endpoint.summary || endpoint.originalDescription || toolName;
-          await this.prisma.mcpTool.update({
-            where: { id: existingTool.id },
-            data: {
-              toolDescription: description,
-              inputSchema: inputSchema as Prisma.InputJsonValue,
-              outputSchema,
-            },
-          });
-          toolsUpdated++;
-        } else {
-          const rawFallback =
-            endpoint.operationId || `${endpoint.httpMethod.toLowerCase()}_${endpoint.path}`;
-          const fallbackName = this.sanitizeToolName(rawFallback);
-          const llmName = await this.generateToolName(llmConfig, endpoint, semantic);
-          toolName = this.uniquify(llmName || fallbackName, usedNames);
-          enabled = true;
-          description = semantic
-            ? `${semantic.enhancedSummary}\n\n${semantic.enhancedDescription}`
-            : endpoint.summary || endpoint.originalDescription || toolName;
-          await this.prisma.mcpTool.create({
-            data: {
-              mcpServerId: server.id,
-              endpointId: endpoint.id,
-              toolName,
-              toolDescription: description,
-              inputSchema: inputSchema as Prisma.InputJsonValue,
-              outputSchema,
-              enabledInMcp: true,
-            },
-          });
-          toolsCreated++;
-        }
-
-        if (enabled) {
-          toolManifests.push({
-            toolName,
-            description,
-            method: endpoint.httpMethod as ToolManifest['method'],
-            path: endpoint.path,
-            inputSchema,
-            outputSchema: (endpoint.responseSchema ?? null) as Record<string, unknown> | null,
-            parameterMapping: buildParameterMapping(endpoint.parameters, endpoint.requestSchema),
-          });
-        }
-      }
-      const toolCount = toolManifests.length;
-
-      // Deploy updates the existing resources in place (the pod template's
-      // config-hash rolls the pods). Only when the K8s name changes (source
-      // renamed) are the old resources removed first, so nothing is orphaned.
-      const previousDeployment = (current?.serverConfig as { k8s?: { deployment?: string } } | null)
-        ?.k8s?.deployment;
-      if (
-        current &&
-        previousDeployment &&
-        previousDeployment !== buildMcpServerSlug(source.name, server.id)
-      ) {
-        await this.deployer.destroy({ mcpServerId: server.id, namespace: k8sNamespace() });
-      }
-
-      const credentialSecret = await loadCredentialSecret(this.prisma, source.credentialId);
-
+      let toolsRemoved = 0;
+      let toolCount = 0;
       try {
+        await this.asyncTasks.updateProgress(taskId, { progress: 20 });
+
+        // Prefer the stored base URL (set for manual specs / explicit override),
+        // falling back to deriving it from the sourceUrl.
+        const serverBaseUrl = source.baseUrl ?? extractUpstreamBaseUrl(source.sourceUrl);
+
+        const endpointIds = new Set(endpoints.map((e) => e.id));
+        const existingTools = current?.tools ?? [];
+        // One tool per endpoint. Overlapping runs can leave duplicates; keep the
+        // one agents are bound to (else the oldest) and remove the rest.
+        const toolByEndpoint = new Map<string, (typeof existingTools)[number]>();
+        const removedToolIds: string[] = [];
+        for (const t of existingTools) {
+          if (!t.endpointId || !endpointIds.has(t.endpointId)) {
+            removedToolIds.push(t.id);
+            continue;
+          }
+          const kept = toolByEndpoint.get(t.endpointId);
+          if (!kept) {
+            toolByEndpoint.set(t.endpointId, t);
+            continue;
+          }
+          const better =
+            t._count.agentBindings !== kept._count.agentBindings
+              ? t._count.agentBindings > kept._count.agentBindings
+              : t.createdAt < kept.createdAt;
+          removedToolIds.push(better ? kept.id : t.id);
+          if (better) toolByEndpoint.set(t.endpointId, t);
+        }
+        if (removedToolIds.length > 0) {
+          // The operation left the spec: its tool (and bindings to it) go too.
+          await this.prisma.mcpTool.deleteMany({ where: { id: { in: removedToolIds } } });
+        }
+        const usedNames = new Set<string>([...toolByEndpoint.values()].map((t) => t.toolName));
+
+        toolsRemoved = removedToolIds.length;
+        const candidates: Array<{ toolId: string; manifest: ToolManifest }> = [];
+
+        for (const endpoint of endpoints) {
+          const semantic = endpoint.semanticDescriptions[0];
+          const inputSchema = buildInputSchema(endpoint.parameters, endpoint.requestSchema);
+          const outputSchema = (endpoint.responseSchema ?? null) as Prisma.InputJsonValue;
+          const existingTool = toolByEndpoint.get(endpoint.id);
+
+          let toolName: string;
+          let toolId: string;
+          let description: string;
+          if (existingTool) {
+            // Keep id, name and enable flag; refresh what the spec/semantics drive.
+            toolName = existingTool.toolName;
+            toolId = existingTool.id;
+            description = semantic
+              ? `${semantic.enhancedSummary}\n\n${semantic.enhancedDescription}`
+              : endpoint.summary || endpoint.originalDescription || toolName;
+            await this.prisma.mcpTool.update({
+              where: { id: existingTool.id },
+              data: {
+                toolDescription: description,
+                inputSchema: inputSchema as Prisma.InputJsonValue,
+                outputSchema,
+              },
+            });
+            toolsUpdated++;
+          } else {
+            const rawFallback =
+              endpoint.operationId || `${endpoint.httpMethod.toLowerCase()}_${endpoint.path}`;
+            const fallbackName = this.sanitizeToolName(rawFallback);
+            const llmName = await this.generateToolName(llmConfig, endpoint, semantic);
+            toolName = this.uniquify(llmName || fallbackName, usedNames);
+            description = semantic
+              ? `${semantic.enhancedSummary}\n\n${semantic.enhancedDescription}`
+              : endpoint.summary || endpoint.originalDescription || toolName;
+            const createdTool = await this.prisma.mcpTool.create({
+              data: {
+                mcpServerId: server.id,
+                endpointId: endpoint.id,
+                toolName,
+                toolDescription: description,
+                inputSchema: inputSchema as Prisma.InputJsonValue,
+                outputSchema,
+                enabledInMcp: true,
+              },
+            });
+            toolId = createdTool.id;
+            toolsCreated++;
+          }
+
+          candidates.push({
+            toolId,
+            manifest: {
+              toolName,
+              description,
+              method: endpoint.httpMethod as ToolManifest['method'],
+              path: endpoint.path,
+              inputSchema,
+              outputSchema: (endpoint.responseSchema ?? null) as Record<string, unknown> | null,
+              parameterMapping: buildParameterMapping(endpoint.parameters, endpoint.requestSchema),
+            },
+          });
+        }
+        // Enable flags as stored now, not when this run started: a user may have
+        // toggled a tool while the LLM calls above were running.
+        const enabledNow = new Set(
+          (
+            await this.prisma.mcpTool.findMany({
+              where: { mcpServerId: server.id, enabledInMcp: true },
+              select: { id: true },
+            })
+          ).map((t) => t.id),
+        );
+        const toolManifests = candidates
+          .filter((c) => enabledNow.has(c.toolId))
+          .map((c) => c.manifest);
+        toolCount = toolManifests.length;
+
+        // Deploy updates the existing resources in place (the pod template's
+        // config-hash rolls the pods). Only when the K8s name changes (source
+        // renamed) are the old resources removed first, so nothing is orphaned.
+        const previousDeployment = (
+          current?.serverConfig as { k8s?: { deployment?: string } } | null
+        )?.k8s?.deployment;
+        if (
+          current &&
+          previousDeployment &&
+          previousDeployment !== buildMcpServerSlug(source.name, server.id)
+        ) {
+          await this.deployer.destroy({ mcpServerId: server.id, namespace: k8sNamespace() });
+        }
+
+        const credentialSecret = await loadCredentialSecret(this.prisma, source.credentialId);
+
         const deployResult = await this.deployer.deploy({
           mcpServerId: server.id,
           openapiSourceId: sourceId,
@@ -234,6 +268,7 @@ export class McpGenerateProcessor extends WorkerHost {
           where: { id: server.id },
           data: {
             status: 'running',
+            errorMessage: null,
             serverConfig: {
               transport: 'streamable-http',
               upstreamBaseUrl: serverBaseUrl,
@@ -265,12 +300,12 @@ export class McpGenerateProcessor extends WorkerHost {
           toolsGenerated: toolCount,
           toolsCreated,
           toolsUpdated,
-          toolsRemoved: removedToolIds.length,
+          toolsRemoved,
         } as Prisma.InputJsonValue,
       });
 
       this.logger.log(
-        `Generated MCP server ${server.id}: ${toolsUpdated} tools kept, ${toolsCreated} created, ${removedToolIds.length} removed`,
+        `Generated MCP server ${server.id}: ${toolsUpdated} tools kept, ${toolsCreated} created, ${toolsRemoved} removed`,
       );
     } catch (err: any) {
       this.logger.error(`MCP generation failed for source ${sourceId}: ${err.message}`, err.stack);
