@@ -44,9 +44,26 @@ locals {
 
 # ── EKS ─────────────────────────────────────────────
 variable "eks_cluster_version" {
-  description = "EKS Kubernetes version"
+  description = "EKS Kubernetes version (cluster and nodes were upgraded to 1.36 on 2026-12-17/18)"
   type        = string
-  default     = "1.31"
+  default     = "1.36"
+}
+
+variable "deployer_principal_arn" {
+  description = <<-EOT
+    IAM principal granted cluster-admin by the "deployer" access entry. Pin this
+    (e.g. arn:aws:iam::<acct>:user/<name>) — when empty it falls back to whoever runs
+    terraform, and an SSO session would resolve to an sts:assumed-role ARN, which
+    is not a valid access-entry principal and would replace the existing entry.
+  EOT
+  type        = string
+  default     = ""
+}
+
+variable "sso_admin_role_arn" {
+  description = "Optional IAM Identity Center role (full IAM role ARN incl. aws-reserved path) granted cluster-admin"
+  type        = string
+  default     = ""
 }
 
 variable "eks_node_instance_type" {

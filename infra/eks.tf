@@ -32,22 +32,54 @@ resource "aws_eks_cluster" "main" {
 }
 
 # ── EKS Access Entry (grant deployer admin access) ──
+locals {
+  deployer_principal_arn = var.deployer_principal_arn != "" ? var.deployer_principal_arn : data.aws_caller_identity.current.arn
+}
+
 resource "aws_eks_access_entry" "deployer" {
   cluster_name  = aws_eks_cluster.main.name
-  principal_arn = data.aws_caller_identity.current.arn
+  principal_arn = local.deployer_principal_arn
   type          = "STANDARD"
 }
 
 resource "aws_eks_access_policy_association" "deployer_admin" {
   cluster_name  = aws_eks_cluster.main.name
   policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
-  principal_arn = data.aws_caller_identity.current.arn
+  principal_arn = local.deployer_principal_arn
 
   access_scope {
     type = "cluster"
   }
 
   depends_on = [aws_eks_access_entry.deployer]
+}
+
+# ── SSO admin access (added 2026-12-16; imported via imports.tf) ──
+resource "aws_eks_access_entry" "sso_admin" {
+  count         = var.sso_admin_role_arn != "" ? 1 : 0
+  cluster_name  = aws_eks_cluster.main.name
+  principal_arn = var.sso_admin_role_arn
+  type          = "STANDARD"
+}
+
+resource "aws_eks_access_policy_association" "sso_admin" {
+  count         = var.sso_admin_role_arn != "" ? 1 : 0
+  cluster_name  = aws_eks_cluster.main.name
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+  principal_arn = var.sso_admin_role_arn
+
+  access_scope {
+    type = "cluster"
+  }
+
+  depends_on = [aws_eks_access_entry.sso_admin]
+}
+
+# ── EKS Pod Identity agent (added 2026-12-18; serves 169.254.170.23 credentials) ──
+resource "aws_eks_addon" "pod_identity_agent" {
+  cluster_name = aws_eks_cluster.main.name
+  addon_name   = "eks-pod-identity-agent"
+  depends_on   = [aws_eks_node_group.main]
 }
 
 # ── EKS Add-ons ─────────────────────────────────────

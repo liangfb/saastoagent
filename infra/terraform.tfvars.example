@@ -4,3 +4,9 @@ private_subnet_ids = ["subnet-XXXXXXXXXXXXXXXXX", "subnet-XXXXXXXXXXXXXXXXX"]
 public_subnet_ids  = ["subnet-XXXXXXXXXXXXXXXXX", "subnet-XXXXXXXXXXXXXXXXX"]
 project_name       = "agentic-mesh"
 environment        = "dev"
+
+# EKS access. Pin the deployer so `terraform apply` from an IAM Identity Center
+# (SSO) session does not try to replace it with an sts:assumed-role ARN.
+deployer_principal_arn = "arn:aws:iam::ACCOUNT_ID:user/DEPLOYER"
+# Optional: grant an SSO permission-set role cluster-admin (full IAM role ARN incl. path)
+sso_admin_role_arn = ""
