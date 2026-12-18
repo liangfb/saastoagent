@@ -33,3 +33,44 @@ describe('K8sService.getPodLogs', () => {
     expect(read).not.toHaveBeenCalled();
   });
 });
+
+describe('K8sService.deleteByLabel', () => {
+  function svcWith(apps: Record<string, jest.Mock>, core: Record<string, jest.Mock>) {
+    const svc = new K8sService();
+    (svc as any).apps = apps;
+    (svc as any).core = core;
+    return svc;
+  }
+  const list = (...names: string[]) => jest.fn(async () => ({ items: names.map((name) => ({ metadata: { name } })) }));
+  const ok = () => jest.fn(async () => ({}));
+
+  it('deletes each labelled deployment, configmap, secret and service individually (no deletecollection)', async () => {
+    const apps = { listNamespacedDeployment: list('mcp-a'), deleteNamespacedDeployment: ok(), deleteCollectionNamespacedDeployment: jest.fn() };
+    const core = {
+      listNamespacedConfigMap: list('mcp-a'), deleteNamespacedConfigMap: ok(),
+      listNamespacedSecret: list('mcp-a-cred'), deleteNamespacedSecret: ok(),
+      listNamespacedService: list('mcp-a'), deleteNamespacedService: ok(),
+      deleteCollectionNamespacedConfigMap: jest.fn(), deleteCollectionNamespacedSecret: jest.fn(),
+    };
+    await svcWith(apps, core).deleteByLabel('agentic-mesh', 'agentic-mesh/mcp-server-id=x');
+    expect(apps.deleteNamespacedDeployment).toHaveBeenCalledWith({ name: 'mcp-a', namespace: 'agentic-mesh' });
+    expect(core.deleteNamespacedConfigMap).toHaveBeenCalledWith({ name: 'mcp-a', namespace: 'agentic-mesh' });
+    expect(core.deleteNamespacedSecret).toHaveBeenCalledWith({ name: 'mcp-a-cred', namespace: 'agentic-mesh' });
+    expect(core.deleteNamespacedService).toHaveBeenCalledWith({ name: 'mcp-a', namespace: 'agentic-mesh' });
+    expect(apps.deleteCollectionNamespacedDeployment).not.toHaveBeenCalled();
+  });
+
+  it('treats 404 as already deleted', async () => {
+    const gone = jest.fn(async () => { throw Object.assign(new Error('not found'), { code: 404 }); });
+    const apps = { listNamespacedDeployment: list('mcp-a'), deleteNamespacedDeployment: gone };
+    const core = { listNamespacedConfigMap: list(), listNamespacedSecret: list(), listNamespacedService: list(), deleteNamespacedConfigMap: ok(), deleteNamespacedSecret: ok(), deleteNamespacedService: ok() };
+    await expect(svcWith(apps, core).deleteByLabel('agentic-mesh', 'sel')).resolves.toBeUndefined();
+  });
+
+  it('surfaces other delete failures instead of swallowing them', async () => {
+    const forbidden = jest.fn(async () => { throw Object.assign(new Error('forbidden'), { code: 403 }); });
+    const apps = { listNamespacedDeployment: list('mcp-a'), deleteNamespacedDeployment: forbidden };
+    const core = { listNamespacedConfigMap: list(), listNamespacedSecret: list(), listNamespacedService: list(), deleteNamespacedConfigMap: ok(), deleteNamespacedSecret: ok(), deleteNamespacedService: ok() };
+    await expect(svcWith(apps, core).deleteByLabel('agentic-mesh', 'sel')).rejects.toThrow(/forbidden/);
+  });
+});

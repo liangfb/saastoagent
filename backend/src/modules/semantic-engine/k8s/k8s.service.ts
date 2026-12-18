@@ -84,17 +84,32 @@ export class K8sService {
     }
   }
 
+  /**
+   * Delete every Deployment / ConfigMap / Secret / Service carrying the label
+   * selector. Resources are listed and deleted one by one: the backend Role
+   * grants `delete` but not `deletecollection`, and the old deleteCollection
+   * calls were silently rejected (leaving orphaned MCP servers). 404 counts as
+   * already deleted; any other failure is surfaced to the caller.
+   */
   async deleteByLabel(ns: string, labelSelector: string): Promise<void> {
-    await Promise.allSettled([
-      this.apps.deleteCollectionNamespacedDeployment({ namespace: ns, labelSelector }),
-      this.core.deleteCollectionNamespacedConfigMap({ namespace: ns, labelSelector }),
-      this.core.deleteCollectionNamespacedSecret({ namespace: ns, labelSelector }),
-    ]);
-    const services = await this.core.listNamespacedService({ namespace: ns, labelSelector });
-    for (const svc of services.items) {
-      const name = svc.metadata?.name;
-      if (name)
-        await this.core.deleteNamespacedService({ name, namespace: ns }).catch(() => undefined);
+    const names = async (list: Promise<{ items: Array<{ metadata?: { name?: string } }> }>) =>
+      (await list).items.map((i) => i.metadata?.name).filter((n): n is string => Boolean(n));
+    const ignore404 = (p: Promise<unknown>) =>
+      p.catch((err: any) => {
+        if (err?.code === 404) return undefined;
+        throw err;
+      });
+    for (const name of await names(this.apps.listNamespacedDeployment({ namespace: ns, labelSelector }))) {
+      await ignore404(this.apps.deleteNamespacedDeployment({ name, namespace: ns }));
+    }
+    for (const name of await names(this.core.listNamespacedConfigMap({ namespace: ns, labelSelector }))) {
+      await ignore404(this.core.deleteNamespacedConfigMap({ name, namespace: ns }));
+    }
+    for (const name of await names(this.core.listNamespacedSecret({ namespace: ns, labelSelector }))) {
+      await ignore404(this.core.deleteNamespacedSecret({ name, namespace: ns }));
+    }
+    for (const name of await names(this.core.listNamespacedService({ namespace: ns, labelSelector }))) {
+      await ignore404(this.core.deleteNamespacedService({ name, namespace: ns }));
     }
   }
 
