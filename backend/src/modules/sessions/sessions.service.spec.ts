@@ -295,6 +295,20 @@ describe('SessionsService.sendMessage', () => {
     ]);
   });
 
+  it('searches memories across sessions (no runId) and stores them with the session as metadata', async () => {
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1', userId: 'u1',
+      agent: { id: 'a1', name: 'Sales', agentType: 'specialist', systemPrompt: 'x', llmConfig: { provider: 'anthropic', modelId: 'm' } },
+    });
+    reactAgent.generateLegacy.mockResolvedValue({ text: 'answer', toolCalls: [], usage: {} });
+    await svc.sendMessage('s1', { content: 'What currency do I prefer?' }, 'u1');
+    expect(memory.search).toHaveBeenCalledWith({ query: 'What currency do I prefer?', userId: 'u1', agentId: 'a1', limit: 10 });
+    expect(memory.store).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'u1', agentId: 'a1', metadata: { sourceSessionId: 's1' } }),
+    );
+    expect(memory.store.mock.calls[0][0]).not.toHaveProperty('runId');
+  });
+
   it('rethrows HttpExceptions from the agent run unchanged', async () => {
     prisma.session.findUnique.mockResolvedValue({
       id: 's1',

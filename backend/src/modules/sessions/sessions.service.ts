@@ -156,10 +156,10 @@ export class SessionsService {
 
     try {
       // 1. Load memories (best-effort; swallow errors)
+      // Memories are recalled per user x agent across all sessions.
       const memoryContext = await this.loadMemoryContext(
         session.userId,
         session.agent.id,
-        sessionId,
         dto.content,
       );
 
@@ -533,7 +533,6 @@ export class SessionsService {
   private async loadMemoryContext(
     userId: string,
     agentId: string,
-    sessionId: string,
     query: string,
   ): Promise<string> {
     try {
@@ -541,7 +540,6 @@ export class SessionsService {
         query,
         userId,
         agentId,
-        runId: sessionId,
         limit: 10,
       });
       if (memories.length === 0) return '';
@@ -564,11 +562,11 @@ export class SessionsService {
       await this.memory.store({
         userId,
         agentId,
-        runId: sessionId,
         messages: [
           { role: 'user', content: userContent },
           { role: 'assistant', content: assistantContent },
         ],
+        metadata: { sourceSessionId: sessionId },
       });
     } catch (err) {
       this.logger.debug(`Memory store failed: ${(err as Error).message}`);
