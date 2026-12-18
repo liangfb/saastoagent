@@ -175,6 +175,29 @@ Identity Center role `AWSReservedSSO_AdministratorAccess_79c6196c89eab914`
 `kubectl`. Do not run `terraform apply` from an SSO session without first
 pinning the deployer principal: `data.aws_caller_identity.current.arn` would
 resolve to the SSO session and Terraform would try to replace the deployer entry.
+(Since 2026-12-18 the principal is pinned via `deployer_principal_arn` in
+`terraform.tfvars`, and the SSO entry is codified as `aws_eks_access_entry.sso_admin`.)
+
+**Bedrock credentials (no static keys).** Since 2026-12-18 neither `app-secrets`
+nor the LLM config rows hold AWS access keys. The backend (ServiceAccount
+`backend-mcp-manager`) and mem0 (ServiceAccount `mem0`) get short-lived
+credentials through **EKS Pod Identity** → IAM role
+`agentic-mesh-dev-bedrock-invoke` (`bedrock:InvokeModel*` only). This needs the
+`eks-pod-identity-agent` add-on (also used by the EBS CSI driver). The backend
+falls back to the AWS default credential chain whenever an LLM config has no
+`accessKeyId`/`secretAccessKey`; explicit keys in a config still take precedence.
+
+**Applying manifests by hand.** The runtime `infra/k8s/*.yaml` still contain the
+`ACCOUNT_ID` image placeholder that `deploy-k8s.sh` substitutes. A raw
+`kubectl apply -f infra/k8s/13-mem0.yaml` produces `InvalidImageName`; either use
+`deploy-k8s.sh` or follow it with `kubectl set image`.
+
+**Terraform state** is a local file (`infra/terraform.tfstate`, git-ignored).
+`imports.tf` adopts the resources created by hand during the 2026-12 repairs.
+The last plan (2026-12-18) was 8 import / 2 add / 6 tag-only changes / 0 destroy,
+**not applied**: it would also re-create the managed `aws-ebs-csi-driver` add-on,
+which today runs as preserved self-managed resources with Pod Identity — decide
+that first.
 
 ### 1.4 ECR Login
 
