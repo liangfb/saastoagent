@@ -164,6 +164,13 @@ export class SemanticEnhanceProcessor extends WorkerHost {
         reviewed: false,
       },
     });
+    if (endpoint.requiresManualReview) {
+      // An earlier run failed for this endpoint; it has a fresh description now.
+      await this.prisma.endpoint.update({
+        where: { id: endpointId },
+        data: { requiresManualReview: false },
+      });
+    }
   }
 
   private buildPrompt(endpoint: any): string {

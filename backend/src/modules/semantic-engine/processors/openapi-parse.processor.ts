@@ -66,8 +66,8 @@ export class OpenapiParseProcessor extends WorkerHost {
 
       // Endpoints are upserted by (source, path, method) — not deleted and
       // recreated — so their ids stay stable across Regenerate: MCP tools keep
-      // their endpoint link (and therefore their agent bindings) and edited /
-      // reviewed semantic descriptions survive.
+      // their endpoint link (and therefore their agent bindings), and the
+      // semantic description history is kept (enhancement adds a new version).
       const seenEndpointIds: string[] = [];
 
       const schemaNames = componentSchemaNames(api);
@@ -75,40 +75,59 @@ export class OpenapiParseProcessor extends WorkerHost {
         (schema == null ? null : toStorableSchema(schema, schemaNames)) as Prisma.InputJsonValue;
       const paths = api.paths ?? {};
       const methods = ['get', 'post', 'put', 'patch', 'delete', 'options', 'head'];
-      let created = 0;
-
+      const existingIds = new Set(
+        (
+          await this.prisma.endpoint.findMany({
+            where: { openapiSourceId: sourceId },
+            select: { id: true },
+          })
+        ).map((e) => e.id),
+      );
+      const operations: Array<{ path: string; method: string; op: any }> = [];
       for (const [path, pathItem] of Object.entries<any>(paths)) {
         for (const method of methods) {
-          const op = pathItem?.[method];
-          if (!op) continue;
+          if (pathItem?.[method]) operations.push({ path, method, op: pathItem[method] });
+        }
+      }
+      if (operations.length === 0 && existingIds.size > 0) {
+        // Most likely a bad fetch (wrong URL, error page): deleting every
+        // endpoint would drop all tools and bindings.
+        throw new Error(
+          `The spec has no operations; keeping the ${existingIds.size} existing endpoints. Check the spec source.`,
+        );
+      }
+      let created = 0;
+      let updated = 0;
 
-          const requestBody = op.requestBody?.content?.['application/json']?.schema ?? null;
-          const responseBody =
-            op.responses?.['200']?.content?.['application/json']?.schema ??
-            op.responses?.['201']?.content?.['application/json']?.schema ??
-            null;
+      for (const { path, method, op } of operations) {
+        const requestBody = op.requestBody?.content?.['application/json']?.schema ?? null;
+        const responseBody =
+          op.responses?.['200']?.content?.['application/json']?.schema ??
+          op.responses?.['201']?.content?.['application/json']?.schema ??
+          null;
 
-          const httpMethod = method.toUpperCase();
-          const fields = {
-            operationId: op.operationId ?? null,
-            summary: op.summary ?? null,
-            originalDescription: op.description ?? null,
-            requestSchema: storable(requestBody),
-            responseSchema: storable(responseBody),
-          };
-          const endpoint = await this.prisma.endpoint.upsert({
+        const httpMethod = method.toUpperCase();
+        const fields = {
+          operationId: op.operationId ?? null,
+          summary: op.summary ?? null,
+          originalDescription: op.description ?? null,
+          requestSchema: storable(requestBody),
+          responseSchema: storable(responseBody),
+        };
+        const parameters = Array.isArray(op.parameters) ? op.parameters : [];
+        // Endpoint + its parameters in one transaction, so a concurrent
+        // generate run never sees an endpoint with its parameters missing.
+        const endpointId = await this.prisma.$transaction(async (tx) => {
+          const endpoint = await tx.endpoint.upsert({
             where: {
               openapiSourceId_path_httpMethod: { openapiSourceId: sourceId, path, httpMethod },
             },
             create: { openapiSourceId: sourceId, path, httpMethod, ...fields },
             update: fields,
           });
-          seenEndpointIds.push(endpoint.id);
-
-          await this.prisma.endpointParameter.deleteMany({ where: { endpointId: endpoint.id } });
-          const parameters = Array.isArray(op.parameters) ? op.parameters : [];
+          await tx.endpointParameter.deleteMany({ where: { endpointId: endpoint.id } });
           for (const param of parameters) {
-            await this.prisma.endpointParameter.create({
+            await tx.endpointParameter.create({
               data: {
                 endpointId: endpoint.id,
                 name: param.name,
@@ -120,13 +139,15 @@ export class OpenapiParseProcessor extends WorkerHost {
               },
             });
           }
-
-          created++;
-        }
+          return endpoint.id;
+        });
+        seenEndpointIds.push(endpointId);
+        if (existingIds.has(endpointId)) updated++;
+        else created++;
       }
 
       // Only operations that disappeared from the spec are removed.
-      await this.prisma.endpoint.deleteMany({
+      const removed = await this.prisma.endpoint.deleteMany({
         where: { openapiSourceId: sourceId, id: { notIn: seenEndpointIds } },
       });
 
@@ -142,10 +163,16 @@ export class OpenapiParseProcessor extends WorkerHost {
       await this.asyncTasks.updateProgress(taskId, {
         status: AsyncTaskStatus.completed,
         progress: 100,
-        result: { endpointsCreated: created } as Prisma.InputJsonValue,
+        result: {
+          endpointsCreated: created,
+          endpointsUpdated: updated,
+          endpointsRemoved: removed.count,
+        } as Prisma.InputJsonValue,
       });
 
-      this.logger.log(`Parsed ${created} endpoints for source ${sourceId}; enqueuing enhancement`);
+      this.logger.log(
+        `Parsed source ${sourceId}: ${created} endpoints created, ${updated} updated, ${removed.count} removed; enqueuing enhancement`,
+      );
 
       const enhanceTask = await this.asyncTasks.create({
         taskType: 'semantic_enhance' as any,
