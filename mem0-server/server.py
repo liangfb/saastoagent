@@ -34,6 +34,13 @@ from mem0 import Memory
 
 # --- Configuration ---
 
+MEMORY_EXTRACTION_INSTRUCTIONS = (
+    "Only extract durable facts about the user: preferences, habits, constraints and personal "
+    "details they state. Do NOT store business records, tool or API results, order/invoice/account "
+    "data, amounts, addresses of third parties, or anything that can change in the source system."
+)
+
+
 def build_mem0_config() -> dict:
     """Build mem0 config from environment variables."""
     embedder_config: dict = {}
@@ -92,6 +99,10 @@ def build_mem0_config() -> dict:
             "provider": os.getenv("MEM0_EMBEDDER__PROVIDER", "openai"),
             "config": embedder_config,
         },
+        # Long-term memory is for the user, not for copies of business data
+        # (orders, invoices, amounts…), which go stale and must stay in the
+        # source system. Overridable via MEM0_CUSTOM_INSTRUCTIONS.
+        "custom_instructions": os.getenv("MEM0_CUSTOM_INSTRUCTIONS", MEMORY_EXTRACTION_INSTRUCTIONS),
     }
 
 
