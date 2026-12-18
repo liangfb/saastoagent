@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { maskedConfigJson } from '@/lib/mask-config';
 import { getErrorMessage } from '@/lib/utils';
 import { PageHeader, DataTableShell, StatusBadge } from '@/components/shared';
 import { useCredentialsStore } from '@/stores';
@@ -35,20 +36,6 @@ const authTypeLabel = (v: string) => authTypes.find((t) => t.value === v)?.label
 const CONFIG_PLACEHOLDER =
   '{\n  "key_name": "X-API-Key",\n  "key_value": "sk-...",\n  "key_location": "header"\n}';
 
-/** Mask every string value in a config object, returning pretty JSON. */
-/** Config keys whose values are secrets; everything else (key_name, key_location, client_id, token_url…) stays readable. */
-const SENSITIVE_KEY = /(secret|token|password|key_value|private|credential)/i;
-
-function maskedConfigJson(config: Record<string, unknown>): string {
-  const masked: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(config)) {
-    masked[k] =
-      typeof v === 'string' && SENSITIVE_KEY.test(k)
-        ? '•'.repeat(Math.min(Math.max(v.length, 8), 24))
-        : v;
-  }
-  return JSON.stringify(masked, null, 2);
-}
 
 const statusOptions = ['active', 'inactive'] as const;
 

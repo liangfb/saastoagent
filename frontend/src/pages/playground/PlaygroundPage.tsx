@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { assistantMarkdownOptions } from '@/lib/markdown-options';
 import { getErrorMessage } from '@/lib/utils';
 import { useSessionsStore, useAgentsStore, type TraceEvent } from '@/stores';
 import { useSessionStream } from '@/hooks/use-session-stream';
@@ -32,7 +32,7 @@ import type { Message, Session } from '@/types/api';
 function AssistantMarkdown({ text }: { text: string }) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
+      {...assistantMarkdownOptions}
       components={{
         p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
         ul: ({ children }) => <ul className="mb-2 list-disc pl-5">{children}</ul>,
