@@ -1,4 +1,11 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  BadGatewayException,
+  HttpException,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import {
@@ -14,7 +21,7 @@ import { MemoryService } from '../agent-network/memory/memory.service';
 import { MastraClientService } from '../shared/mastra-client.service';
 import { createReActAgentInstance } from '../agent-network/agents/react.agent';
 import { SessionStreamBroker } from './session-stream.broker';
-import { ExecutionContextManager } from './execution-context.manager';
+import { ExecutionContextManager, ExecutionLimitExceededError } from './execution-context.manager';
 import { LangfuseService } from '../observability/langfuse.service';
 import { AuditLogService } from '../observability/audit-log.service';
 import { hashForAudit, sanitizeForAudit } from '../observability/audit-log.utils';
@@ -249,7 +256,10 @@ export class SessionsService {
       await this.contexts.terminate(context.id, 'cancelled' as any, message).catch(() => undefined);
       trace.update({ output: null, metadata: { error: message } });
       await this.langfuse.flush();
-      throw err;
+      if (err instanceof HttpException) throw err;
+      throw new BadGatewayException(
+        `The agent could not complete this request: ${message.slice(0, 200)}. Trace ID: ${traceId}`,
+      );
     }
   }
 
@@ -323,6 +333,7 @@ export class SessionsService {
             inputSchema: t.inputSchema,
           },
           {
+            isFatal: (err) => err instanceof ExecutionLimitExceededError,
             onBefore: async ({ toolName, args }) => {
               await this.contexts.recordToolCall(contextId, t.toolId, toolName);
               await this.enforcePolicy('pre_tool', {

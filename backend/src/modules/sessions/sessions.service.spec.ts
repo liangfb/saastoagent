@@ -41,7 +41,8 @@ jest.mock('langfuse', () => {
 
 import { SessionsService } from './sessions.service';
 import { SessionStreamBroker } from './session-stream.broker';
-import { ExecutionContextManager } from './execution-context.manager';
+import { ExecutionContextManager, ExecutionLimitExceededError } from './execution-context.manager';
+import { BadGatewayException, ForbiddenException } from '@nestjs/common';
 import { AuditLogService } from '../observability/audit-log.service';
 import { ObservabilityService } from '../observability/observability.service';
 import { createReActAgentInstance } from '../agent-network/agents/react.agent';
@@ -236,9 +237,44 @@ describe('SessionsService.sendMessage', () => {
     const events: any[] = [];
     broker.stream('s1').subscribe((e) => events.push(e));
 
-    await expect(svc.sendMessage('s1', { content: 'hi' }, 'u1')).rejects.toThrow('boom');
+    const run = svc.sendMessage('s1', { content: 'hi' }, 'u1');
+    await expect(run).rejects.toBeInstanceOf(BadGatewayException);
+    await expect(run).rejects.toThrow(/The agent could not complete this request: boom\. Trace ID: /);
     expect(events.map((e) => e.type)).toContain('error');
     expect(contexts.terminate).toHaveBeenCalled();
+  });
+
+  it('rethrows HttpExceptions from the agent run unchanged', async () => {
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1',
+      userId: 'u1',
+      agent: { id: 'a1', name: 'Sales', agentType: 'specialist', systemPrompt: 'x', llmConfig: { provider: 'anthropic', modelId: 'm' } },
+    });
+    reactAgent.generateLegacy.mockRejectedValue(new ForbiddenException('Execution context exceeded max API calls (50)'));
+    await expect(svc.sendMessage('s1', { content: 'hi' }, 'u1')).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('marks execution-limit errors as fatal for the tool registrar', async () => {
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1',
+      userId: 'u1',
+      agent: { id: 'a1', name: 'Sales', agentType: 'specialist', systemPrompt: 'x', llmConfig: { provider: 'anthropic', modelId: 'm' } },
+    });
+    prisma.agentMcpBinding.findMany.mockResolvedValue([
+      {
+        id: 'b1',
+        mcpTool: {
+          id: 't1', mcpServerId: 'srv1', toolName: 'list_orders', toolDescription: 'List', inputSchema: { type: 'object' },
+          mcpServer: { serverConfig: { endpointUrl: 'http://mcp/mcp' } },
+        },
+      },
+    ]);
+    let hooks: any;
+    registrar.toMastraTool.mockImplementation((_c: unknown, _t: unknown, h: unknown) => { hooks = h; return { __tool: true }; });
+    reactAgent.generateLegacy.mockResolvedValue({ text: 'ok', toolCalls: [], usage: {} });
+    await svc.sendMessage('s1', { content: 'hi' }, 'u1');
+    expect(hooks.isFatal(new ExecutionLimitExceededError('Execution context exceeded max API calls (50)'))).toBe(true);
+    expect(hooks.isFatal(new Error('upstream down'))).toBe(false);
   });
 
   it('swallows memory failures so chat keeps working', async () => {

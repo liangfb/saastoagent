@@ -1,4 +1,5 @@
 import { McpToolRegistrar, RegistrarToolDef } from './mcp-tool-registrar';
+import { PolicyDeniedError } from '../../policies/policy.types';
 
 describe('McpToolRegistrar', () => {
   const def: RegistrarToolDef = {
@@ -100,55 +101,65 @@ describe('McpToolRegistrar', () => {
     expect(hooks.onError).not.toHaveBeenCalled();
   });
 
-  it('invokes onError hook and rethrows when MCP client throws', async () => {
+  it('returns a tool error result when the MCP call throws (and still reports onError)', async () => {
     const err = new Error('upstream down');
     const fakeClient = {
       callTool: jest.fn(async () => {
         throw err;
       }),
     } as any;
-    const hooks = {
-      onBefore: jest.fn(),
-      onSuccess: jest.fn(),
-      onError: jest.fn(),
-    };
+    const hooks = { onBefore: jest.fn(), onSuccess: jest.fn(), onError: jest.fn() };
     const tool = new McpToolRegistrar().toMastraTool(fakeClient, def, hooks);
-    await expect((tool as any).execute({}, {})).rejects.toThrow('upstream down');
-    expect(hooks.onError).toHaveBeenCalledWith(
-      expect.objectContaining({ toolName: 'list_orders', error: err }),
-    );
+    const res = await (tool as any).execute({}, {});
+    expect(res).toEqual({ content: [{ type: 'text', text: 'Tool call failed: upstream down' }], isError: true });
+    expect(hooks.onError).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'list_orders', error: err }));
     expect(hooks.onSuccess).not.toHaveBeenCalled();
   });
 
-  it('rethrows when onBefore rejects (execution context guard)', async () => {
+  it('returns a tool error result when a pre-tool policy denies the call', async () => {
+    const fakeClient = { callTool: jest.fn() } as any;
+    const hooks = {
+      onBefore: jest.fn(async () => {
+        throw new PolicyDeniedError('pre_tool', { reason: 'Amount exceeds the limit' } as any);
+      }),
+      onError: jest.fn(),
+    };
+    const tool = new McpToolRegistrar().toMastraTool(fakeClient, def, hooks);
+    const res = await (tool as any).execute({}, {});
+    expect(res).toEqual({ content: [{ type: 'text', text: 'Blocked by policy: Amount exceeds the limit' }], isError: true });
+    expect(fakeClient.callTool).not.toHaveBeenCalled();
+    expect(hooks.onError).toHaveBeenCalled();
+  });
+
+  it('rethrows fatal errors (execution limits) instead of returning a tool result', async () => {
     const fakeClient = { callTool: jest.fn() } as any;
     const hooks = {
       onBefore: jest.fn(async () => {
         throw new Error('quota exceeded');
       }),
+      isFatal: (e: Error) => e.message === 'quota exceeded',
     };
     const tool = new McpToolRegistrar().toMastraTool(fakeClient, def, hooks);
     await expect((tool as any).execute({}, {})).rejects.toThrow('quota exceeded');
     expect(fakeClient.callTool).not.toHaveBeenCalled();
   });
 
-  it('does not return an MCP result when the post-tool hook rejects', async () => {
+  it('replaces the MCP result with a tool error when a post-tool policy denies it', async () => {
     const fakeClient = {
       callTool: jest.fn(async () => ({ content: [{ type: 'text', text: 'restricted' }] })),
     } as any;
     const hooks = {
       onSuccess: jest.fn(async () => {
-        throw new Error('output denied by policy');
+        throw new PolicyDeniedError('post_tool', { reason: 'output denied by policy' } as any);
       }),
       onError: jest.fn(),
     };
     const tool = new McpToolRegistrar().toMastraTool(fakeClient, def, hooks);
-
-    await expect((tool as any).execute({}, {})).rejects.toThrow('output denied by policy');
+    const res = await (tool as any).execute({}, {});
+    expect(res).toEqual({ content: [{ type: 'text', text: 'Blocked by policy: output denied by policy' }], isError: true });
+    expect(JSON.stringify(res)).not.toContain('restricted');
     expect(fakeClient.callTool).toHaveBeenCalledTimes(1);
-    expect(hooks.onError).toHaveBeenCalledWith(
-      expect.objectContaining({ toolName: 'list_orders' }),
-    );
+    expect(hooks.onError).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'list_orders' }));
   });
 
   it('derives a typed input schema from the tool JSON Schema (not a free-form record)', () => {

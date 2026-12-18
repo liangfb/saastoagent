@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { createTool } from '@mastra/core/tools';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { jsonSchemaToZod } from './json-schema-to-zod';
+import { PolicyDeniedError } from '../../policies/policy.types';
 
 export interface RegistrarToolDef {
   mcpServerId: string;
@@ -25,6 +26,23 @@ export interface ToolExecutionHooks {
     error: Error;
     durationMs: number;
   }) => Promise<void> | void;
+  /**
+   * Errors for which this returns true abort the whole agent run (e.g.
+   * execution limits). Everything else is returned to the model as a tool
+   * error result so it can explain or recover.
+   */
+  isFatal?: (err: Error) => boolean;
+}
+
+export interface ToolErrorResult {
+  content: Array<{ type: 'text'; text: string }>;
+  isError: true;
+}
+
+export function toToolErrorResult(err: Error): ToolErrorResult {
+  const text =
+    err instanceof PolicyDeniedError ? `Blocked by policy: ${err.message}` : `Tool call failed: ${err.message}`;
+  return { content: [{ type: 'text', text }], isError: true };
 }
 
 @Injectable()
@@ -60,7 +78,8 @@ export class McpToolRegistrar {
             error: err as Error,
             durationMs,
           });
-          throw err;
+          if (hooks.isFatal?.(err as Error)) throw err;
+          return toToolErrorResult(err as Error);
         }
       },
     });

@@ -1,4 +1,13 @@
 import { Injectable, ForbiddenException, Logger } from '@nestjs/common';
+
+/**
+ * Thrown when a run exceeds its API-call or duration budget. Unlike policy
+ * denials and tool failures (which are handed back to the model), this stops
+ * the whole run.
+ */
+export class ExecutionLimitExceededError extends ForbiddenException {
+  readonly name = 'ExecutionLimitExceededError';
+}
 import { ExecutionContextStatus, type Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 
@@ -60,7 +69,7 @@ export class ExecutionContextManager {
         ExecutionContextStatus.exceeded_limit,
         `Exceeded max API calls (${ctx.maxApiCalls})`,
       );
-      throw new ForbiddenException(
+      throw new ExecutionLimitExceededError(
         `Execution context exceeded max API calls (${ctx.maxApiCalls})`,
       );
     }
@@ -72,7 +81,7 @@ export class ExecutionContextManager {
         ExecutionContextStatus.timeout,
         `Elapsed ${Math.round(elapsed)}s > limit ${ctx.maxDurationSeconds}s`,
       );
-      throw new ForbiddenException(
+      throw new ExecutionLimitExceededError(
         `Execution context timed out (>${ctx.maxDurationSeconds}s)`,
       );
     }
