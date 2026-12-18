@@ -21,9 +21,11 @@ resource "aws_iam_role" "bedrock_invoke" {
   name               = "${local.name_prefix}-bedrock-invoke"
   description        = "Bedrock invoke for agentic-mesh backend and mem0 (EKS Pod Identity)"
   assume_role_policy = data.aws_iam_policy_document.bedrock_invoke_assume.json
+  # Project / Environment / ManagedBy come from the provider default_tags
+  # (IAM tag keys are case-insensitive, so a lowercase "project" here would
+  # fight the default "Project" tag forever).
   tags = {
-    project    = "agentic-mesh"
-    managed-by = "manual-2026-12-18"
+    created-by = "manual-2026-12-18"
   }
 }
 
