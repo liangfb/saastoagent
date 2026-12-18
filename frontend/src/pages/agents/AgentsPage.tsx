@@ -160,6 +160,9 @@ export function AgentsPage() {
     setForm(emptyForm);
     setEditingId(null);
     setToolServer(new Map());
+    // Server tool lists are re-fetched per dialog, so stale "expanded" ids
+    // would render "No tools" without ever lazy-loading them.
+    setExpanded(new Set());
   };
 
   /** Selected tools of a server; works before its tool list is lazily loaded. */
@@ -176,6 +179,7 @@ export function AgentsPage() {
   const openEdit = async (agent: Agent) => {
     // Seed from list row immediately, then load full detail (incl. bindings).
     setEditingId(agent.id);
+    setExpanded(new Set());
     setError(null);
     setForm({
       name: agent.name,

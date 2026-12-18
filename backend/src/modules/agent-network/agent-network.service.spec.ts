@@ -27,3 +27,15 @@ describe('AgentNetworkService.deleteAgent', () => {
     expect(prisma.agent.delete).toHaveBeenCalled();
   });
 });
+
+describe('AgentNetworkService.findAgentById', () => {
+  it("exposes each bound tool's mcpServerId so the UI can group selections by server", async () => {
+    const prisma = { agent: { findUnique: jest.fn(async () => ({ id: 'a1', mcpBindings: [] })) } };
+    const svc = new AgentNetworkService(prisma as any);
+    await svc.findAgentById('a1');
+    const include = (prisma.agent.findUnique.mock.calls[0] as any)[0].include;
+    expect(include.mcpBindings.include.mcpTool.select).toEqual(
+      expect.objectContaining({ id: true, mcpServerId: true }),
+    );
+  });
+});

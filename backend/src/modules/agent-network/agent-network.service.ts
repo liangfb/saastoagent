@@ -71,7 +71,11 @@ export class AgentNetworkService {
       include: {
         llmConfig: { select: { id: true, name: true, provider: true, modelId: true } },
         mcpBindings: {
-          include: { mcpTool: { select: { id: true, toolName: true, toolDescription: true } } },
+          include: {
+            mcpTool: {
+              select: { id: true, toolName: true, toolDescription: true, mcpServerId: true },
+            },
+          },
         },
         _count: { select: { sessions: true } },
       },
@@ -107,9 +111,11 @@ export class AgentNetworkService {
     await this.recordAgentAudit('agent.deleted', id, { name: agent.name });
     // Best-effort: an agent's memories must not outlive it, but a memory
     // service outage should not block deleting the agent.
-    await this.memory?.deleteByAgent(id).catch((err: Error) =>
-      this.logger.warn(`Could not delete memories of agent ${id}: ${err.message}`),
-    );
+    await this.memory
+      ?.deleteByAgent(id)
+      .catch((err: Error) =>
+        this.logger.warn(`Could not delete memories of agent ${id}: ${err.message}`),
+      );
     return { deleted: true };
   }
 
@@ -124,7 +130,9 @@ export class AgentNetworkService {
         agentId,
         mcpToolId: dto.mcpToolId,
       },
-      include: { mcpTool: { select: { id: true, toolName: true, toolDescription: true } } },
+      include: {
+        mcpTool: { select: { id: true, toolName: true, toolDescription: true, mcpServerId: true } },
+      },
     });
     await this.recordAgentAudit('agent.tool_binding.created', agentId, {
       bindingId: binding.id,
@@ -170,7 +178,9 @@ export class AgentNetworkService {
     });
     return this.prisma.agentMcpBinding.findMany({
       where: { agentId },
-      include: { mcpTool: { select: { id: true, toolName: true, toolDescription: true } } },
+      include: {
+        mcpTool: { select: { id: true, toolName: true, toolDescription: true, mcpServerId: true } },
+      },
     });
   }
 
