@@ -193,11 +193,12 @@ falls back to the AWS default credential chain whenever an LLM config has no
 `deploy-k8s.sh` or follow it with `kubectl set image`.
 
 **Terraform state** is a local file (`infra/terraform.tfstate`, git-ignored).
-`imports.tf` adopts the resources created by hand during the 2026-12 repairs.
-The last plan (2026-12-18) was 8 import / 2 add / 6 tag-only changes / 0 destroy,
-**not applied**: it would also re-create the managed `aws-ebs-csi-driver` add-on,
-which today runs as preserved self-managed resources with Pod Identity — decide
-that first.
+The resources created by hand during the 2026-12 repairs were imported and the
+configuration applied on 2026-12-18; `terraform plan` now reports **no changes**.
+The EBS CSI driver is again the managed `aws-ebs-csi-driver` add-on using the
+Terraform IRSA role `agentic-mesh-dev-ebs-csi` (the console-created Pod Identity
+association was removed; the console role `AmazonEKSPodIdentityAmazonEBSCSIDriverRole`
+is now unused). Back up `terraform.tfstate` before every apply.
 
 ### 1.4 ECR Login
 
