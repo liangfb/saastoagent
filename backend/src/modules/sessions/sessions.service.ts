@@ -23,6 +23,7 @@ import { createReActAgentInstance } from '../agent-network/agents/react.agent';
 import { SessionStreamBroker } from './session-stream.broker';
 import { ExecutionContextManager, ExecutionLimitExceededError } from './execution-context.manager';
 import { HISTORY_LIMIT, toConversationHistory } from './conversation-history';
+import { safeErrorReason } from '../shared/error-reason';
 import { LangfuseService } from '../observability/langfuse.service';
 import { AuditLogService } from '../observability/audit-log.service';
 import { hashForAudit, sanitizeForAudit } from '../observability/audit-log.utils';
@@ -35,6 +36,16 @@ type BindingWithTool = {
   id: string;
   mcpTool: McpTool & { mcpServer: { serverConfig: unknown } };
 };
+
+/** First HttpException in an error's `cause` chain (depth-limited), if any. */
+function findHttpException(err: unknown): HttpException | null {
+  let current: unknown = err;
+  for (let depth = 0; current && depth < 10; depth++) {
+    if (current instanceof HttpException) return current;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return null;
+}
 
 @Injectable()
 export class SessionsService {
@@ -267,9 +278,13 @@ export class SessionsService {
       await this.contexts.terminate(context.id, 'cancelled' as any, message).catch(() => undefined);
       trace.update({ output: null, metadata: { error: message } });
       await this.langfuse.flush();
-      if (err instanceof HttpException) throw err;
+      // Mastra wraps errors raised inside tools (MastraError -> ToolExecutionError
+      // -> ...), so look down the cause chain for a deliberate HTTP error such
+      // as ExecutionLimitExceededError (403) before falling back to 502.
+      const httpError = findHttpException(err);
+      if (httpError) throw httpError;
       throw new BadGatewayException(
-        `The agent could not complete this request: ${message.slice(0, 200)}. Trace ID: ${traceId}`,
+        `The agent could not complete this request: ${safeErrorReason(err)}. Trace ID: ${traceId}`,
       );
     }
   }

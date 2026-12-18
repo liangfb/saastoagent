@@ -39,9 +39,22 @@ export interface ToolErrorResult {
   isError: true;
 }
 
-export function toToolErrorResult(err: Error): ToolErrorResult {
-  const text =
-    err instanceof PolicyDeniedError ? `Blocked by policy: ${err.message}` : `Tool call failed: ${err.message}`;
+/**
+ * Tool error result for the model. `executed` = the upstream call already ran
+ * (e.g. a post-tool policy withheld its result): saying "blocked" there would
+ * make the model believe nothing happened and retry a write.
+ */
+export function toToolErrorResult(err: Error, executed = false): ToolErrorResult {
+  let text: string;
+  if (executed && err instanceof PolicyDeniedError) {
+    text = `The call was executed, but its result was withheld by policy: ${err.message}. Do not retry this call.`;
+  } else if (err instanceof PolicyDeniedError) {
+    text = `Blocked by policy: ${err.message}`;
+  } else if (executed) {
+    text = `The call was executed, but processing its result failed: ${err.message}. Do not retry this call.`;
+  } else {
+    text = `Tool call failed: ${err.message}`;
+  }
   return { content: [{ type: 'text', text }], isError: true };
 }
 
@@ -64,9 +77,11 @@ export class McpToolRegistrar {
       execute: async (input) => {
         const args = (input ?? {}) as Record<string, unknown>;
         const start = Date.now();
+        let executed = false;
         try {
           await hooks.onBefore?.({ toolName: def.toolName, args });
           const res = await client.callTool({ name: def.toolName, arguments: args });
+          executed = true;
           const durationMs = Date.now() - start;
           await hooks.onSuccess?.({ toolName: def.toolName, args, result: res, durationMs });
           return res;
@@ -79,7 +94,7 @@ export class McpToolRegistrar {
             durationMs,
           });
           if (hooks.isFatal?.(err as Error)) throw err;
-          return toToolErrorResult(err as Error);
+          return toToolErrorResult(err as Error, executed);
         }
       },
     });

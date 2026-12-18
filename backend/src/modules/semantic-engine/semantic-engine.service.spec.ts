@@ -430,6 +430,14 @@ describe('SemanticEngineService.deleteOpenapiSource', () => {
     expect(prisma.openapiSource.delete).not.toHaveBeenCalled();
   });
 
+  it('reports the short Kubernetes reason (no response headers) when cleanup fails', async () => {
+    const k8sErr = Object.assign(new Error('HTTP-Code: 403\nHeaders: {"audit-id":"abc"}'), { body: { message: 'deployments.apps is forbidden' } });
+    const { svc } = makeDeleteService({ servers: [{ id: 'm1' }], destroyRejects: k8sErr });
+    const run = svc.deleteOpenapiSource('src1');
+    await expect(run).rejects.toThrow(/the API was not deleted\. deployments\.apps is forbidden$/);
+    await expect(svc.deleteOpenapiSource('src1')).rejects.not.toThrow(/Headers/);
+  });
+
   it('deletes a source that has no MCP servers', async () => {
     const { svc, deployer, prisma } = makeDeleteService({ servers: [] });
     await expect(svc.deleteOpenapiSource('src1')).resolves.toEqual({ deleted: true });

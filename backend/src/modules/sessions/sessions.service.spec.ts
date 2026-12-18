@@ -309,6 +309,15 @@ describe('SessionsService.sendMessage', () => {
     expect(memory.store.mock.calls[0][0]).not.toHaveProperty('runId');
   });
 
+  it('does not leak AWS identifiers in the 502 reason', async () => {
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1', userId: 'u1',
+      agent: { id: 'a1', name: 'Sales', agentType: 'specialist', systemPrompt: 'x', llmConfig: { provider: 'bedrock', modelId: 'm' } },
+    });
+    reactAgent.generateLegacy.mockRejectedValue(new Error('User: arn:aws:sts::591794556089:assumed-role/r/x is not authorized'));
+    await expect(svc.sendMessage('s1', { content: 'hi' }, 'u1')).rejects.not.toThrow(/591794556089|arn:aws/);
+  });
+
   it('rethrows HttpExceptions from the agent run unchanged', async () => {
     prisma.session.findUnique.mockResolvedValue({
       id: 's1',
@@ -317,6 +326,21 @@ describe('SessionsService.sendMessage', () => {
     });
     reactAgent.generateLegacy.mockRejectedValue(new ForbiddenException('Execution context exceeded max API calls (50)'));
     await expect(svc.sendMessage('s1', { content: 'hi' }, 'u1')).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('surfaces an execution limit hit inside a tool as 403, even when Mastra wraps it', async () => {
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1', userId: 'u1',
+      agent: { id: 'a1', name: 'Sales', agentType: 'specialist', systemPrompt: 'x', llmConfig: { provider: 'anthropic', modelId: 'm' } },
+    });
+    // Shape observed with Mastra 1.25: MastraError -> ToolExecutionError -> MastraError -> original
+    const limit = new ExecutionLimitExceededError('Execution context exceeded max API calls (50)');
+    const wrapped = new Error('Error executing tool list_orders', {
+      cause: new Error('ToolExecutionError', { cause: new Error('TOOL_EXECUTION_FAILED', { cause: limit }) }),
+    });
+    reactAgent.generateLegacy.mockRejectedValue(wrapped);
+    const run = svc.sendMessage('s1', { content: 'hi' }, 'u1');
+    await expect(run).rejects.toBe(limit);
   });
 
   it('marks execution-limit errors as fatal for the tool registrar', async () => {

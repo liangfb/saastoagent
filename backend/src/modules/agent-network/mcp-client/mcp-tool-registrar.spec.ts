@@ -156,7 +156,11 @@ describe('McpToolRegistrar', () => {
     };
     const tool = new McpToolRegistrar().toMastraTool(fakeClient, def, hooks);
     const res = await (tool as any).execute({}, {});
-    expect(res).toEqual({ content: [{ type: 'text', text: 'Blocked by policy: output denied by policy' }], isError: true });
+    // The upstream call already ran: the model must not think it was blocked (and retry a write).
+    expect(res).toEqual({
+      content: [{ type: 'text', text: 'The call was executed, but its result was withheld by policy: output denied by policy. Do not retry this call.' }],
+      isError: true,
+    });
     expect(JSON.stringify(res)).not.toContain('restricted');
     expect(fakeClient.callTool).toHaveBeenCalledTimes(1);
     expect(hooks.onError).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'list_orders' }));

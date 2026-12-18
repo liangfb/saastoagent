@@ -18,6 +18,7 @@ import {
 import type { CreateOpenapiSourceDto, UpdateOpenapiSourceDto } from './dto/openapi-source.dto';
 import type { UpdateMcpToolEnabledDto } from './dto/mcp-server.dto';
 import { McpServerDeployer } from './k8s/mcp-server-deployer';
+import { safeErrorReason } from '../shared/error-reason';
 import type { ToolManifest } from './k8s/manifest-builder';
 import {
   buildInputSchema,
@@ -217,7 +218,7 @@ export class SemanticEngineService {
         await this.deployer.destroy({ mcpServerId: server.id, namespace });
       } catch (err) {
         throw new ServiceUnavailableException(
-          `Could not remove the MCP server resources from Kubernetes; the API was not deleted. ${(err as Error).message}`,
+          `Could not remove the MCP server resources from Kubernetes; the API was not deleted. ${safeErrorReason(err)}`,
         );
       }
     }
