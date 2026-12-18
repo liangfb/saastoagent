@@ -245,14 +245,10 @@ export class SessionsService {
         },
       });
 
-      // 6. Store memory (best-effort)
-      await this.storeMemory(
-        session.userId,
-        session.agent.id,
-        sessionId,
-        dto.content,
-        responseText,
-      );
+      // 6. Store memory in the background: it is best-effort, and mem0 can take
+      // tens of seconds (LLM extraction, OpenSearch) — the reply must not wait,
+      // or a proxy timeout turns a finished answer into an error.
+      void this.storeMemory(session.userId, session.agent.id, sessionId, dto.content, responseText);
 
       // 7. Finalize
       this.broker.emit(sessionId, {
@@ -264,7 +260,7 @@ export class SessionsService {
       });
       await this.contexts.complete(context.id);
       trace.update({ output: responseText });
-      await this.langfuse.flush();
+      this.flushTraces();
 
       return {
         content: responseText,
@@ -277,7 +273,7 @@ export class SessionsService {
       this.broker.emit(sessionId, { type: 'error', data: { message } });
       await this.contexts.terminate(context.id, 'cancelled' as any, message).catch(() => undefined);
       trace.update({ output: null, metadata: { error: message } });
-      await this.langfuse.flush();
+      this.flushTraces();
       // Mastra wraps errors raised inside tools (MastraError -> ToolExecutionError
       // -> ...), so look down the cause chain for a deliberate HTTP error such
       // as ExecutionLimitExceededError (403) before falling back to 502.
@@ -563,6 +559,13 @@ export class SessionsService {
       this.logger.debug(`Memory search failed: ${(err as Error).message}`);
       return '';
     }
+  }
+
+  /** Sends buffered traces without holding up the response. */
+  private flushTraces(): void {
+    Promise.resolve()
+      .then(() => this.langfuse.flush())
+      .catch((err) => this.logger.debug(`Trace flush failed: ${(err as Error).message}`));
   }
 
   private async storeMemory(

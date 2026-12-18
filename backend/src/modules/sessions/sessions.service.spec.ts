@@ -386,6 +386,35 @@ describe('SessionsService.sendMessage', () => {
     expect(result.content).toBe('ok');
   });
 
+  it('answers without waiting for memory storage or trace flushing', async () => {
+    // mem0 can take 30s+ (OpenSearch timeouts); the reply is ready long before.
+    memory.store.mockImplementation(() => new Promise(() => undefined));
+    langfuse.flush.mockImplementation(() => new Promise(() => undefined));
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1',
+      userId: 'u1',
+      agent: {
+        id: 'a1',
+        name: 'Sales',
+        agentType: 'specialist',
+        systemPrompt: 'x',
+        llmConfig: { provider: 'anthropic', modelId: 'claude-sonnet' },
+      },
+    });
+    reactAgent.generateLegacy.mockResolvedValue({ text: 'ok', toolCalls: [] });
+    const events: any[] = [];
+    broker.stream('s1').subscribe((e) => events.push(e));
+
+    const result = await Promise.race([
+      svc.sendMessage('s1', { content: 'hi' }, 'u1'),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('sendMessage waited on background work')), 500)),
+    ]);
+    expect((result as any).content).toBe('ok');
+    expect(memory.store).toHaveBeenCalled();
+    expect(events.map((e) => e.type)).toContain('done');
+    expect(contexts.complete).toHaveBeenCalledWith('ctx1');
+  });
+
   it('records audit events for MCP tool call lifecycle hooks', async () => {
     let hooks: any;
     registrar.toMastraTool.mockImplementation((_client, _tool, lifecycleHooks) => {
