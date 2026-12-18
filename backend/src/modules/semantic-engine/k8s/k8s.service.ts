@@ -183,11 +183,8 @@ export class K8sService {
     const pod: V1Pod | undefined = pods.items[0];
     const podName = pod?.metadata?.name;
     if (!podName) return '';
-    const { body } = (await this.core.readNamespacedPodLog({
-      name: podName,
-      namespace: ns,
-      tailLines,
-    } as any)) as any;
-    return typeof body === 'string' ? body : String(body ?? '');
+    // client-node 1.x resolves to the log text itself (0.x wrapped it in { body }).
+    const logs = await this.core.readNamespacedPodLog({ name: podName, namespace: ns, tailLines });
+    return typeof logs === 'string' ? logs : String(logs ?? '');
   }
 }
