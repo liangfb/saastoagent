@@ -32,6 +32,10 @@ export function OpenapiDetailPage() {
   const [regenError, setRegenError] = useState<string | null>(
     createRegenError ? `API saved, but generation did not start: ${createRegenError}. Use Regenerate to retry.` : null,
   );
+  // One-shot: drop it from history state so a reload (e.g. after a successful retry) does not show it again.
+  useEffect(() => {
+    if (createRegenError) navigate(location.pathname, { replace: true, state: null });
+  }, [createRegenError, location.pathname, navigate]);
 
   const handleRegenerate = async () => {
     if (!id) return;
