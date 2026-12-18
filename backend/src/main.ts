@@ -3,7 +3,6 @@ import { Logger } from 'nestjs-pino';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { ResponseTransformInterceptor } from './core/interceptors/response-transform.interceptor';
-import { LoggingInterceptor } from './core/interceptors/logging.interceptor';
 import { HttpExceptionFilter } from './core/filters/http-exception.filter';
 import { AllExceptionsFilter } from './core/filters/all-exceptions.filter';
 import { PrismaExceptionFilter } from './core/filters/prisma-exception.filter';
@@ -18,7 +17,9 @@ async function bootstrap() {
   app.setGlobalPrefix('api/v1');
 
   // Global interceptors
-  app.useGlobalInterceptors(new ResponseTransformInterceptor(), new LoggingInterceptor());
+  // Request logging comes from nestjs-pino's pino-http (autoLogging: method, url,
+  // status, responseTime); a second LoggingInterceptor logged every request twice.
+  app.useGlobalInterceptors(new ResponseTransformInterceptor());
 
   // Global exception filters
   // AllExceptionsFilter first: Nest tries global filters in reverse order, so the

@@ -66,7 +66,8 @@ export class ObservabilityService {
   private buildLogWhere(query: unknown): Prisma.AuditLogWhereInput {
     const raw = (query ?? {}) as Record<string, string | undefined>;
     const where: Prisma.AuditLogWhereInput = {};
-    if (raw.action) where.action = raw.action;
+    // Prefix match: 'policy' finds policy.created / policy.decision.deny / ...
+    if (raw.action) where.action = { startsWith: raw.action };
     if (raw.resourceType) where.resourceType = raw.resourceType;
     if (raw.resourceId) where.resourceId = raw.resourceId;
     if (raw.traceId) where.traceId = raw.traceId;
