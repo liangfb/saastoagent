@@ -4,6 +4,7 @@ jest.mock('@kubernetes/client-node', () => ({
   KubeConfig: jest.fn().mockImplementation(() => ({
     loadFromCluster: jest.fn(),
     loadFromDefault: jest.fn(),
+    getCurrentCluster: jest.fn().mockReturnValue({ name: 'test', server: 'https://k8s.test' }),
     makeApiClient: jest.fn().mockReturnValue({}),
   })),
   CoreV1Api: jest.fn(),

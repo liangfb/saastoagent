@@ -2,12 +2,14 @@ jest.mock('@kubernetes/client-node', () => ({
   KubeConfig: jest.fn().mockImplementation(() => ({
     loadFromCluster: jest.fn(),
     loadFromDefault: jest.fn(),
+    getCurrentCluster: jest.fn().mockReturnValue({ name: 'test', server: 'https://k8s.test' }),
     makeApiClient: jest.fn().mockReturnValue({}),
   })),
   CoreV1Api: jest.fn(),
   AppsV1Api: jest.fn(),
 }));
 
+import { Logger } from '@nestjs/common';
 import { K8sService, isClusterConfigured } from './k8s.service';
 
 describe('K8sService.getPodLogs', () => {
@@ -110,5 +112,51 @@ describe('isClusterConfigured', () => {
 
   it('is true inside a pod regardless of kubeconfig', () => {
     expect(isClusterConfigured(null, true)).toBe(true);
+  });
+});
+
+describe('K8sService.deleteSecret', () => {
+  const withCore = (del: jest.Mock) => {
+    const svc = new K8sService();
+    (svc as any).clusterConfigured = true;
+    (svc as any).core = { deleteNamespacedSecret: del };
+    return svc;
+  };
+
+  it('deletes the named secret', async () => {
+    const del = jest.fn(async () => ({}));
+    await withCore(del).deleteSecret('agentic-mesh', 'mcp-x-cred');
+    expect(del).toHaveBeenCalledWith({ name: 'mcp-x-cred', namespace: 'agentic-mesh' });
+  });
+
+  it('ignores a secret that does not exist', async () => {
+    const del = jest.fn(async () => { throw Object.assign(new Error('not found'), { code: 404 }); });
+    await expect(withCore(del).deleteSecret('agentic-mesh', 'mcp-x-cred')).resolves.toBeUndefined();
+  });
+
+  it('surfaces other failures', async () => {
+    const del = jest.fn(async () => { throw Object.assign(new Error('forbidden'), { code: 403 }); });
+    await expect(withCore(del).deleteSecret('agentic-mesh', 'mcp-x-cred')).rejects.toThrow('forbidden');
+  });
+});
+
+describe('K8sService startup', () => {
+  it('warns once when there is no cluster to manage', () => {
+    const { KubeConfig } = jest.requireMock('@kubernetes/client-node');
+    KubeConfig.mockImplementationOnce(() => ({
+      loadFromCluster: jest.fn(),
+      loadFromDefault: jest.fn(),
+      makeApiClient: jest.fn().mockReturnValue({}),
+      getCurrentCluster: () => ({ name: 'cluster', server: 'http://localhost:8080' }),
+    }));
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const svc = new K8sService();
+      expect((svc as any).clusterConfigured).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toMatch(/no kubernetes cluster/i);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

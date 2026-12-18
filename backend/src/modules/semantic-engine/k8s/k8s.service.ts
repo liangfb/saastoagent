@@ -43,10 +43,12 @@ export class K8sService {
     // Outside a cluster without a kubeconfig (local dev) there is nothing to
     // manage; cleanup then becomes a no-op instead of a connection error.
     const inCluster = Boolean(process.env.KUBERNETES_SERVICE_HOST);
-    // Test doubles of KubeConfig may not implement getCurrentCluster: assume configured.
-    this.clusterConfigured =
-      typeof this.kc.getCurrentCluster !== 'function' ||
-      isClusterConfigured(this.kc.getCurrentCluster(), inCluster);
+    this.clusterConfigured = isClusterConfigured(this.kc.getCurrentCluster(), inCluster);
+    if (!this.clusterConfigured) {
+      this.logger.warn(
+        'No Kubernetes cluster configured (no in-cluster env, no kubeconfig): MCP resource cleanup is skipped',
+      );
+    }
   }
 
   /** False when running outside a cluster with no kubeconfig context. */
@@ -77,6 +79,15 @@ export class K8sService {
       } else {
         throw err;
       }
+    }
+  }
+
+  /** Deletes a Secret by name; a Secret that is already gone is not an error. */
+  async deleteSecret(ns: string, name: string): Promise<void> {
+    try {
+      await this.core.deleteNamespacedSecret({ name, namespace: ns });
+    } catch (err: any) {
+      if (err?.code !== 404) throw err;
     }
   }
 

@@ -20,6 +20,8 @@ export interface ToolManifest {
 export interface CredentialSecretData {
   authType: 'api_key' | 'bearer_token' | 'oauth2';
   data: Record<string, string>;
+  /** Non-secret identity of the credential (id + last update); feeds the config hash. */
+  version?: string;
 }
 
 export interface ManifestInputs {
@@ -47,8 +49,14 @@ function runtimeConfig(inp: ManifestInputs) {
 }
 
 function configHash(inp: ManifestInputs) {
+  // The Secret name never changes, so a switch to another credential would not
+  // roll the pods (env vars are read at start). Its version does change the hash;
+  // secret values themselves never go into it.
+  const hashed = inp.credentialSecret
+    ? { ...runtimeConfig(inp), credential: inp.credentialSecret.version ?? null }
+    : runtimeConfig(inp);
   return createHash('sha256')
-    .update(JSON.stringify(runtimeConfig(inp)))
+    .update(JSON.stringify(hashed))
     .digest('hex')
     .slice(0, 16);
 }

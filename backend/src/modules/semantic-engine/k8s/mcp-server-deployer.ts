@@ -73,6 +73,11 @@ export class McpServerDeployer {
     if (!readiness.ready) {
       throw new Error(readiness.message ?? 'Deployment readiness timeout');
     }
+    if (!secret) {
+      // The credential was detached: the new pods no longer read the Secret,
+      // so do not leave its data behind in the cluster.
+      await this.k8s.deleteSecret(input.namespace, `${slug}-cred`);
+    }
 
     const endpointUrl = `http://${slug}.${input.namespace}.svc.cluster.local:8080/mcp`;
     this.logger.log(`MCP server ${slug} ready at ${endpointUrl}`);

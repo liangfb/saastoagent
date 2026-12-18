@@ -147,8 +147,10 @@ export async function loadCredentialSecret(
   const cred = await prisma.credential.findUnique({ where: { id: credentialId } });
   if (!cred) return null;
   const cfg = (cred.config ?? {}) as Record<string, string>;
+  const version = `${cred.id}:${cred.updatedAt.toISOString()}`;
   if (cred.authType === 'api_key') {
     return {
+      version,
       authType: 'api_key',
       data: {
         API_KEY_NAME: cfg.key_name ?? '',
@@ -158,7 +160,7 @@ export async function loadCredentialSecret(
     };
   }
   if (cred.authType === 'bearer_token') {
-    return { authType: 'bearer_token', data: { BEARER_TOKEN: cfg.token ?? '' } };
+    return { authType: 'bearer_token', data: { BEARER_TOKEN: cfg.token ?? '' }, version };
   }
   if (cred.authType === 'oauth2') {
     return {
@@ -168,6 +170,7 @@ export async function loadCredentialSecret(
         OAUTH_REFRESH_TOKEN: cfg.refresh_token ?? '',
         OAUTH_EXPIRES_AT: cfg.expires_at ?? '',
       },
+      version,
     };
   }
   return null;
