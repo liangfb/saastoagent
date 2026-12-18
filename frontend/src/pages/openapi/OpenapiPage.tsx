@@ -164,8 +164,11 @@ export function OpenapiPage() {
       // A new API is useless until the pipeline (parse -> enhance -> MCP server)
       // has run, so start it right away and show its progress on the detail page.
       if (created?.id) {
-        await openapiSourcesApi.regenerate(created.id).catch(() => undefined);
-        navigate(`/openapi/${created.id}`);
+        const regenerateError = await openapiSourcesApi.regenerate(created.id).then(
+          () => null,
+          (err: unknown) => getErrorMessage(err, 'Failed to start generation'),
+        );
+        navigate(`/openapi/${created.id}`, { state: regenerateError ? { regenerateError } : undefined });
       }
     } catch (err) {
       setError(getErrorMessage(err, 'Failed to create API'));

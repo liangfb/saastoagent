@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getErrorMessage, itemsOf } from '@/lib/utils';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Pencil, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -26,16 +26,23 @@ export function OpenapiDetailPage() {
   const [specCollapsed, setSpecCollapsed] = useState(true);
   const [regenBusy, setRegenBusy] = useState(false);
   const [regenMessage, setRegenMessage] = useState<string | null>(null);
+  // Set by the create dialog when the API was saved but the pipeline did not start.
+  const location = useLocation();
+  const createRegenError = (location.state as { regenerateError?: string } | null)?.regenerateError;
+  const [regenError, setRegenError] = useState<string | null>(
+    createRegenError ? `API saved, but generation did not start: ${createRegenError}. Use Regenerate to retry.` : null,
+  );
 
   const handleRegenerate = async () => {
     if (!id) return;
     setRegenBusy(true);
     setRegenMessage(null);
+    setRegenError(null);
     try {
       await openapiSourcesApi.regenerate(id);
       setRegenMessage('Regenerate started: parsing → semantic enhancement → MCP server. This page updates when you reload it.');
     } catch (err) {
-      setError(getErrorMessage(err, 'Regenerate failed'));
+      setRegenError(getErrorMessage(err, 'Regenerate failed'));
     } finally {
       setRegenBusy(false);
     }
@@ -109,6 +116,7 @@ export function OpenapiDetailPage() {
       </div>
 
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {regenError && <p className="text-sm text-destructive">{regenError}</p>}
       {regenMessage && <p className="text-sm text-muted-foreground">{regenMessage}</p>}
 
       {detail && (

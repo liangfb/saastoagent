@@ -23,11 +23,11 @@ core/
 │   ├── current-user.decorator.ts — @CurrentUser() extracts the authenticated user (JWT payload) from the request
 │   └── public.decorator.ts       — @Public() marks a route to bypass the global JwtAuthGuard
 ├── filters/
+│   ├── all-exceptions.filter.ts  — Catch-all (registered first): unknown errors → 500 { code, message }, never leaks internals
 │   ├── http-exception.filter.ts  — HttpException → { code, message } formatting
 │   └── prisma-exception.filter.ts — Prisma error → HTTP error
 ├── interceptors/
-│   ├── response-transform.interceptor.ts — Wraps all responses as { code: 0, message, data }
-│   └── logging.interceptor.ts            — Request/response logging, redact auth headers
+│   └── response-transform.interceptor.ts — Wraps all responses as { code: 0, message, data }; SSE routes pass through
 ├── middleware/
 │   └── trace-id.middleware.ts — Generates trace_id for request correlation
 ├── pipes/
@@ -47,6 +47,7 @@ modules/
 │   ├── llm-client.service.ts  — Vercel AI SDK wrapper: generateText/streamText (non-Agent scenarios)
 │   ├── mastra-client.service.ts — Mastra model resolver for the single ReAct Agent (Router/Specialist split removed)
 │   ├── model-providers.ts     — AI SDK Provider factory (Anthropic/OpenAI/Bedrock)
+│   ├── error-reason.ts        — safeErrorReason(): short, secret-free reason text for user-facing errors
 │   └── pagination.ts          — Pagination utility (page, pageSize, total)
 │
 ├── identity-security/
@@ -68,9 +69,10 @@ modules/
 │   ├── semantic-engine.service.ts — OpenAPI parsing → semantic enhancement → MCP generation; manual paste + base URL handling
 │   ├── dto/openapi-source.dto.ts  — create/update schemas (url | file | manual, specContent, baseUrl)
 │   ├── processors/
-│   │   ├── openapi-parse.processor.ts     — BullMQ: parse spec (URL or stored rawSpec) → Endpoint records
+│   │   ├── openapi-parse.processor.ts     — BullMQ: parse spec (URL or stored rawSpec) → upsert Endpoint records (ids stable across regenerate)
+│   │   ├── schema-utils.ts                — Bounded $ref expansion for stored schemas (depth/node caps, named recursion)
 │   │   ├── semantic-enhance.processor.ts  — BullMQ: LLM-enhanced descriptions → SemanticDescription
-│   │   └── mcp-generate.processor.ts      — BullMQ: semantic descriptions → McpServer + McpTool, then deploy
+│   │   └── mcp-generate.processor.ts      — BullMQ: reconcile McpServer + McpTool in place (keeps ids/names/enabled/bindings), then deploy
 │   └── k8s/                       — MCP Server containerization (deploy each source as its own Pod)
 │       ├── k8s.service.ts             — K8s API wrapper (apply/scale/logs/readiness)
 │       ├── mcp-server-deployer.ts     — Build + apply ConfigMap/Secret/Service/Deployment for an MCP server
@@ -98,7 +100,10 @@ modules/
 ├── sessions/
 │   ├── sessions.module.ts
 │   ├── sessions.controller.ts — @Controller('sessions') CRUD, sendMessage, SSE stream (@Public); user-scoped via @CurrentUser
-│   ├── sessions.service.ts    — Session lifecycle, ReAct Agent invocation, ExecutionContext, mem0 (user-scoped)
+│   ├── sessions.service.ts    — Session lifecycle, ReAct Agent invocation, ExecutionContext, mem0 (user × agent)
+│   ├── conversation-history.ts — Prior turns → model messages (last 20)
+│   ├── execution-context.manager.ts — Per-run API-call/duration budget (ExecutionLimitExceededError → 403)
+│   ├── session-stream.broker.ts — In-process pub/sub for the SSE trace stream
 │   └── dto/session.dto.ts
 │
 ├── llm-config/
@@ -203,7 +208,10 @@ types/api.ts — TypeScript interfaces (mirroring Prisma models): ApiResponse, C
 hooks/
 ├── use-mobile.ts          — Responsive breakpoint detection
 └── use-session-stream.ts  — Subscribes to a session's SSE trace stream
-lib/utils.ts — cn() className merge + getErrorMessage() + itemsOf() (paginated list unwrap)
+lib/
+├── utils.ts            — cn() className merge + getErrorMessage() + itemsOf() (paginated list unwrap)
+├── mask-config.ts      — Masks credential config by default (allow-list of non-sensitive keys)
+└── markdown-options.ts — react-markdown options for agent replies (GFM, no raw HTML, no images)
 ```
 
 ## Supporting Services

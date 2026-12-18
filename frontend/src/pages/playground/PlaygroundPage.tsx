@@ -44,6 +44,11 @@ function AssistantMarkdown({ text }: { text: string }) {
         ),
         th: ({ children }) => <th className="border border-border px-2 py-1 text-left font-semibold">{children}</th>,
         td: ({ children }) => <td className="border border-border px-2 py-1 align-top">{children}</td>,
+        pre: ({ children }) => (
+          <pre className="my-2 overflow-x-auto rounded bg-background/60 p-2 font-mono text-xs [&>code]:bg-transparent [&>code]:p-0">
+            {children}
+          </pre>
+        ),
         code: ({ children }) => <code className="rounded bg-background/60 px-1 py-0.5 font-mono text-xs">{children}</code>,
         a: ({ children, href }) => (
           <a href={href} target="_blank" rel="noreferrer noopener" className="underline">
