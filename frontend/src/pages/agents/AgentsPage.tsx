@@ -24,7 +24,8 @@ import {
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus } from 'lucide-react';
 import { agentsApi } from '@/api/agents';
 import { mcpServersApi, type McpTool } from '@/api/mcp-servers';
-import type { Agent, McpServer } from '@/types/api';
+import { llmConfigsApi } from '@/api/llm-configs';
+import type { Agent, LlmConfig, McpServer } from '@/types/api';
 
 interface ServerWithTools {
   server: McpServer & { _count?: { tools: number } };
@@ -37,6 +38,8 @@ interface FormState {
   description: string;
   systemPrompt: string;
   status: 'active' | 'inactive';
+  /** '' = use the model assigned to "Agent reasoning" on the Models page */
+  llmConfigId: string;
   selectedToolIds: Set<string>;
 }
 
@@ -45,6 +48,7 @@ const emptyForm: FormState = {
   description: '',
   systemPrompt: '',
   status: 'active',
+  llmConfigId: '',
   selectedToolIds: new Set(),
 };
 
@@ -60,6 +64,9 @@ export function AgentsPage() {
   const [servers, setServers] = useState<ServerWithTools[]>([]);
   const [serversLoading, setServersLoading] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [llmConfigs, setLlmConfigs] = useState<LlmConfig[]>([]);
+  /** toolId -> serverId for bound tools, so collapsed servers can show counts */
+  const [toolServer, setToolServer] = useState<Map<string, string>>(new Map());
 
   useEffect(() => {
     fetchItems();
@@ -70,6 +77,12 @@ export function AgentsPage() {
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    void llmConfigsApi
+      .list({ pageSize: 100 })
+      .then((data) => {
+        if (!cancelled) setLlmConfigs(itemsOf<LlmConfig>(data));
+      })
+      .catch(() => undefined);
     setServersLoading(true);
     (async () => {
       try {
@@ -146,7 +159,14 @@ export function AgentsPage() {
   const resetDialog = () => {
     setForm(emptyForm);
     setEditingId(null);
+    setToolServer(new Map());
   };
+
+  /** Selected tools of a server; works before its tool list is lazily loaded. */
+  const selectedInServer = (entry: ServerWithTools) =>
+    entry.tools.length > 0
+      ? entry.tools.filter((t) => form.selectedToolIds.has(t.id)).length
+      : [...form.selectedToolIds].filter((id) => toolServer.get(id) === entry.server.id).length;
 
   const openCreate = () => {
     resetDialog();
@@ -162,13 +182,21 @@ export function AgentsPage() {
       description: agent.description ?? '',
       systemPrompt: agent.systemPrompt ?? '',
       status: agent.isActive ? 'active' : 'inactive',
+      llmConfigId: agent.llmConfigId ?? '',
       selectedToolIds: new Set(),
     });
     setOpen(true);
     try {
       const detail = (await agentsApi.getById(agent.id)) as unknown as {
-        mcpBindings?: Array<{ mcpTool?: { id?: string }; mcpToolId?: string }>;
+        mcpBindings?: Array<{ mcpTool?: { id?: string; mcpServerId?: string }; mcpToolId?: string }>;
       };
+      setToolServer(
+        new Map(
+          (detail?.mcpBindings ?? [])
+            .filter((b) => b.mcpTool?.id && b.mcpTool?.mcpServerId)
+            .map((b) => [b.mcpTool!.id!, b.mcpTool!.mcpServerId!] as [string, string]),
+        ),
+      );
       const boundToolIds: string[] = (detail?.mcpBindings ?? [])
         .map((b) => b.mcpTool?.id ?? b.mcpToolId)
         .filter((v): v is string => Boolean(v));
@@ -190,6 +218,7 @@ export function AgentsPage() {
           name: form.name,
           description: form.description || null,
           systemPrompt: form.systemPrompt || null,
+          llmConfigId: form.llmConfigId || null,
           isActive: form.status === 'active',
         });
         await agentsApi.setMcpBindings(editingId, ids);
@@ -199,6 +228,7 @@ export function AgentsPage() {
           name: form.name,
           description: form.description || null,
           systemPrompt: form.systemPrompt || null,
+          llmConfigId: form.llmConfigId || null,
           isActive: form.status === 'active',
         });
         if (ids.length > 0 && created.id) {
@@ -248,7 +278,7 @@ export function AgentsPage() {
       header: 'Actions',
       accessor: (row: Agent) => (
         <DropdownMenu>
-          <DropdownMenuTrigger className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent">
+          <DropdownMenuTrigger aria-label="Row actions" className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent">
             <MoreHorizontal className="h-4 w-4" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -358,6 +388,22 @@ export function AgentsPage() {
                 </select>
               </div>
               <div className="grid gap-2">
+                <Label htmlFor="agent-llm">Model</Label>
+                <select
+                  id="agent-llm"
+                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  value={form.llmConfigId}
+                  onChange={(e) => setForm((f) => ({ ...f, llmConfigId: e.target.value }))}
+                >
+                  <option value="">Default (Agent reasoning assignment)</option>
+                  {llmConfigs.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.provider} / {c.modelId})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid gap-2">
                 <div className="flex items-center justify-between">
                   <Label>MCP Tools</Label>
                   <span className="text-xs text-muted-foreground">
@@ -432,6 +478,10 @@ export function AgentsPage() {
                                 onClick={() => toggleExpand(entry.server.id)}
                               >
                                 {entry.server.name}
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                {selectedInServer(entry)}/
+                                {entry.server._count?.tools ?? entry.tools.length} selected
                               </span>
                               <span className="text-xs text-muted-foreground">
                                 {entry.server.status}

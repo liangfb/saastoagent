@@ -36,10 +36,16 @@ const CONFIG_PLACEHOLDER =
   '{\n  "key_name": "X-API-Key",\n  "key_value": "sk-...",\n  "key_location": "header"\n}';
 
 /** Mask every string value in a config object, returning pretty JSON. */
+/** Config keys whose values are secrets; everything else (key_name, key_location, client_id, token_url…) stays readable. */
+const SENSITIVE_KEY = /(secret|token|password|key_value|private|credential)/i;
+
 function maskedConfigJson(config: Record<string, unknown>): string {
   const masked: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(config)) {
-    masked[k] = typeof v === 'string' ? '•'.repeat(Math.min(Math.max(v.length, 8), 24)) : v;
+    masked[k] =
+      typeof v === 'string' && SENSITIVE_KEY.test(k)
+        ? '•'.repeat(Math.min(Math.max(v.length, 8), 24))
+        : v;
   }
   return JSON.stringify(masked, null, 2);
 }
@@ -134,7 +140,7 @@ export function IdentityPage() {
       header: 'Actions',
       accessor: (row: Credential) => (
         <DropdownMenu>
-          <DropdownMenuTrigger className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent">
+          <DropdownMenuTrigger aria-label="Row actions" className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent">
             <MoreHorizontal className="h-4 w-4" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { getErrorMessage } from '@/lib/utils';
 import { useSessionsStore, useAgentsStore, type TraceEvent } from '@/stores';
 import { useSessionStream } from '@/hooks/use-session-stream';
@@ -23,16 +25,54 @@ import {
 import { ArrowUp, History, Plus, Trash2, Activity, X, Bot } from 'lucide-react';
 import type { Message, Session } from '@/types/api';
 
+/**
+ * Agent replies are Markdown (tables, bold, lists). Rendered with GFM; raw HTML
+ * in the text is NOT rendered (no rehype-raw), so tool output cannot inject markup.
+ */
+function AssistantMarkdown({ text }: { text: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
+        ul: ({ children }) => <ul className="mb-2 list-disc pl-5">{children}</ul>,
+        ol: ({ children }) => <ol className="mb-2 list-decimal pl-5">{children}</ol>,
+        table: ({ children }) => (
+          <div className="my-2 overflow-x-auto">
+            <table className="w-full border-collapse text-xs">{children}</table>
+          </div>
+        ),
+        th: ({ children }) => <th className="border border-border px-2 py-1 text-left font-semibold">{children}</th>,
+        td: ({ children }) => <td className="border border-border px-2 py-1 align-top">{children}</td>,
+        code: ({ children }) => <code className="rounded bg-background/60 px-1 py-0.5 font-mono text-xs">{children}</code>,
+        a: ({ children, href }) => (
+          <a href={href} target="_blank" rel="noreferrer noopener" className="underline">
+            {children}
+          </a>
+        ),
+      }}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+}
+
 function ChatMessage({ message }: { message: Message }) {
   const isUser = message.role === 'user';
   return (
     <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
       <div
         className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-sm ${
-          isUser ? 'bg-primary text-primary-foreground' : 'bg-muted'
+          isUser ? 'bg-primary text-primary-foreground whitespace-pre-wrap' : 'bg-muted'
         }`}
       >
-        {message.content || <span className="italic opacity-60">(empty)</span>}
+        {!message.content ? (
+          <span className="italic opacity-60">(empty)</span>
+        ) : isUser ? (
+          message.content
+        ) : (
+          <AssistantMarkdown text={message.content} />
+        )}
       </div>
     </div>
   );
@@ -95,6 +135,7 @@ function SessionListPanel({ onSelect }: { onSelect?: () => void }) {
               <span className="truncate">{s.title || s.id.slice(0, 8)}</span>
               <button
                 onClick={(e) => handleDelete(e, s.id)}
+                aria-label="Delete session"
                 className="ml-2 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
               >
                 <Trash2 className="h-3 w-3" />

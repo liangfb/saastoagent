@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getErrorMessage, itemsOf } from '@/lib/utils';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Pencil } from 'lucide-react';
+import { ArrowLeft, Pencil, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatusBadge } from '@/components/shared';
@@ -24,6 +24,22 @@ export function OpenapiDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [specCollapsed, setSpecCollapsed] = useState(true);
+  const [regenBusy, setRegenBusy] = useState(false);
+  const [regenMessage, setRegenMessage] = useState<string | null>(null);
+
+  const handleRegenerate = async () => {
+    if (!id) return;
+    setRegenBusy(true);
+    setRegenMessage(null);
+    try {
+      await openapiSourcesApi.regenerate(id);
+      setRegenMessage('Regenerate started: parsing → semantic enhancement → MCP server. This page updates when you reload it.');
+    } catch (err) {
+      setError(getErrorMessage(err, 'Regenerate failed'));
+    } finally {
+      setRegenBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!id) return;
@@ -79,14 +95,21 @@ export function OpenapiDetailPage() {
           </h2>
         </div>
         {detail && (
-          <Button onClick={() => navigate(`/openapi/${id}/edit`)}>
-            <Pencil className="mr-2 h-4 w-4" />
-            Edit
-          </Button>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={handleRegenerate} disabled={regenBusy}>
+              <RefreshCw className="mr-2 h-4 w-4" />
+              {regenBusy ? 'Starting…' : 'Regenerate'}
+            </Button>
+            <Button onClick={() => navigate(`/openapi/${id}/edit`)}>
+              <Pencil className="mr-2 h-4 w-4" />
+              Edit
+            </Button>
+          </div>
         )}
       </div>
 
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {regenMessage && <p className="text-sm text-muted-foreground">{regenMessage}</p>}
 
       {detail && (
         <>
