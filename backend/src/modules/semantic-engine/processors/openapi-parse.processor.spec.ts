@@ -44,9 +44,14 @@ function makeProcessor() {
     },
     endpoint: {
       deleteMany: jest.fn(async () => undefined),
-      create: jest.fn(async ({ data }: any) => { created.push(data); return { id: `ep${created.length}` }; }),
+      // stable id per path+method, like the DB unique constraint
+      upsert: jest.fn(async ({ where, create }: any) => {
+        created.push(create);
+        const k = where.openapiSourceId_path_httpMethod;
+        return { id: `ep:${k.httpMethod}:${k.path}` };
+      }),
     },
-    endpointParameter: { create: jest.fn(async () => undefined) },
+    endpointParameter: { create: jest.fn(async () => undefined), deleteMany: jest.fn(async () => undefined) },
     asyncTask: { update: jest.fn(async () => undefined) },
   };
   const asyncTasks = { updateProgress: jest.fn(async () => undefined), create: jest.fn(async () => ({ id: 't2' })) };
@@ -64,6 +69,33 @@ describe('OpenapiParseProcessor', () => {
     expect(json).not.toContain('$ref');
     expect(order.requestSchema.required).toEqual(['customer_id', 'line_items']);
     expect(order.requestSchema.properties.line_items.items.properties.sku).toEqual({ type: 'string' });
+  });
+
+  it('upserts endpoints by source, path and method instead of recreating them', async () => {
+    const { proc, prisma } = makeProcessor();
+    await proc.process({ data: { sourceId: 'src1', taskId: 't1' } } as any);
+    expect(prisma.endpoint.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { openapiSourceId_path_httpMethod: { openapiSourceId: 'src1', path: '/orders', httpMethod: 'POST' } },
+      }),
+    );
+    for (const call of prisma.endpoint.deleteMany.mock.calls as any[]) {
+      expect(call[0].where).toHaveProperty('id'); // never a blanket delete of the whole source
+    }
+  });
+
+  it('deletes endpoints that left the spec', async () => {
+    const { proc, prisma } = makeProcessor();
+    await proc.process({ data: { sourceId: 'src1', taskId: 't1' } } as any);
+    expect(prisma.endpoint.deleteMany).toHaveBeenCalledWith({
+      where: { openapiSourceId: 'src1', id: { notIn: ['ep:POST:/orders', 'ep:POST:/categories'] } },
+    });
+  });
+
+  it("replaces each endpoint's parameters", async () => {
+    const { proc, prisma } = makeProcessor();
+    await proc.process({ data: { sourceId: 'src1', taskId: 't1' } } as any);
+    expect(prisma.endpointParameter.deleteMany).toHaveBeenCalledWith({ where: { endpointId: 'ep:POST:/orders' } });
   });
 
   it('keeps circular $ref instead of throwing', async () => {
