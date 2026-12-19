@@ -322,7 +322,7 @@ export function OpenapiPage() {
                           setPreview(null);
                         }}
                         rows={8}
-                        className="font-mono text-xs"
+                        className="max-h-80 overflow-y-auto font-mono text-xs"
                       />
                       <Button
                         type="button"

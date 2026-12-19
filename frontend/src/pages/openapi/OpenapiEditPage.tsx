@@ -271,7 +271,7 @@ export function OpenapiEditPage() {
                         setSpecError(null);
                       }}
                       rows={10}
-                      className="font-mono text-xs"
+                      className="max-h-[32rem] overflow-y-auto font-mono text-xs"
                     />
                     <Button
                       type="button"
