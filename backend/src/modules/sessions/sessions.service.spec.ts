@@ -464,6 +464,15 @@ describe('SessionsService.sendMessage', () => {
       durationMs: 19,
     });
 
+    // Langfuse tool spans: real start time, secrets masked like the audit log
+    const spans = trace.span.mock.calls.map((c: any[]) => c[0]);
+    expect(spans).toHaveLength(2);
+    expect(spans[0].output).toEqual({ ok: true, password: '****' });
+    for (const [span, ms] of [[spans[0], 17], [spans[1], 19]] as const) {
+      expect(span.startTime).toBeInstanceOf(Date);
+      expect(Date.now() - span.startTime.getTime()).toBeGreaterThanOrEqual(ms);
+    }
+
     expect(auditLog.record).toHaveBeenCalledTimes(3);
     expect(auditLog.record.mock.calls.map((c) => c[0].action)).toEqual([
       'tool.call.started',

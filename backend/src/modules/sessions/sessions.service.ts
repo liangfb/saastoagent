@@ -26,7 +26,7 @@ import { HISTORY_LIMIT, toConversationHistory } from './conversation-history';
 import { safeErrorReason } from '../shared/error-reason';
 import { LangfuseService } from '../observability/langfuse.service';
 import { AuditLogService } from '../observability/audit-log.service';
-import { hashForAudit, sanitizeForAudit } from '../observability/audit-log.utils';
+import { hashForAudit, redactSecrets, sanitizeForAudit } from '../observability/audit-log.utils';
 import type { McpTool } from '@prisma/client';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { PolicyEngineService } from '../policies/policy-engine.service';
@@ -414,8 +414,8 @@ export class SessionsService {
               trace
                 .span({
                   name: `tool.${toolName}`,
-                  input: undefined,
-                  output: result,
+                  startTime: new Date(Date.now() - durationMs),
+                  output: redactSecrets(result),
                   metadata: { durationMs, mcpServerId: serverId },
                 })
                 .end();
@@ -448,6 +448,7 @@ export class SessionsService {
               trace
                 .span({
                   name: `tool.${toolName}`,
+                  startTime: new Date(Date.now() - durationMs),
                   metadata: { durationMs, mcpServerId: serverId },
                   level: 'ERROR',
                   statusMessage: error.message,

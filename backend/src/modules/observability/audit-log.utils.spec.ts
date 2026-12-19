@@ -1,4 +1,4 @@
-import { hashForAudit, sanitizeForAudit } from './audit-log.utils';
+import { hashForAudit, sanitizeForAudit, redactSecrets } from './audit-log.utils';
 
 describe('audit-log.utils', () => {
   it('masks sensitive fields recursively', () => {
@@ -40,5 +40,28 @@ describe('audit-log.utils', () => {
   it('hashes objects with stable key ordering', () => {
     expect(hashForAudit({ b: 2, a: 1 })).toBe(hashForAudit({ a: 1, b: 2 }));
     expect(hashForAudit({ a: 1 })).not.toBe(hashForAudit({ a: 2 }));
+  });
+});
+
+describe('redactSecrets', () => {
+  it('masks sensitive keys at any depth without truncating anything else', () => {
+    const long = 'x'.repeat(5000);
+    const rows = Array.from({ length: 50 }, (_, i) => ({ id: i, apiKey: `k${i}` }));
+    const out: any = redactSecrets({
+      ok: true,
+      password: 'p',
+      nested: { token: 't', note: long },
+      rows,
+    });
+    expect(out.password).toBe('****');
+    expect(out.nested.token).toBe('****');
+    expect(out.nested.note).toBe(long);
+    expect(out.rows).toHaveLength(50);
+    expect(out.rows[49]).toEqual({ id: 49, apiKey: '****' });
+  });
+
+  it('passes primitives through', () => {
+    expect(redactSecrets('plain')).toBe('plain');
+    expect(redactSecrets(null)).toBeNull();
   });
 });

@@ -32,6 +32,23 @@ export function sanitizeForAudit(value: unknown): JsonLike {
   return truncatePreview(sanitizeValue(value, 0, undefined));
 }
 
+/**
+ * Masks sensitive keys at any depth and keeps everything else intact — for
+ * external sinks (Langfuse) that have their own size cap, where a 4 KB audit
+ * preview would lose the detail traces are for.
+ */
+export function redactSecrets(value: unknown, depth = 0): unknown {
+  if (value === null || typeof value !== 'object' || value instanceof Date) return value;
+  if (depth >= 32) return '[MaxDepth]';
+  if (Array.isArray(value)) return value.map((item) => redactSecrets(item, depth + 1));
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+      k,
+      isSensitiveKey(k) ? '****' : redactSecrets(v, depth + 1),
+    ]),
+  );
+}
+
 export function hashForAudit(value: unknown): string {
   return createHash('sha256').update(stableStringify(toJsonSafe(value))).digest('hex');
 }

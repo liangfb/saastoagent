@@ -33,6 +33,8 @@ export type ObservationLevel = 'DEBUG' | 'DEFAULT' | 'WARNING' | 'ERROR';
 
 export interface SpanStart {
   name: string;
+  /** When the work started (tool spans are recorded after the call finished). */
+  startTime?: Date;
   input?: unknown;
   output?: unknown;
   metadata?: Record<string, unknown>;
@@ -58,6 +60,20 @@ export interface TraceHandle {
 
 /** Injection token for a custom span exporter (tests use an in-memory one). */
 export const LANGFUSE_SPAN_EXPORTER = Symbol('LANGFUSE_SPAN_EXPORTER');
+
+/** Traces tab: how far back to look, and how many (possibly empty) pages to follow. */
+const TRACE_WINDOW_MS = 30 * 24 * 3600 * 1000;
+const MAX_TRACE_PAGES = 5;
+
+/** 32-hex trace id → the UUID form used in audit logs and error messages. */
+function toUuid(hex: string): string {
+  return /^[0-9a-f]{32}$/.test(hex)
+    ? `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+    : hex;
+}
+
+/** Longest attribute value (serialized input/output/metadata) sent to Langfuse. */
+const MAX_ATTRIBUTE_LENGTH = 64 * 1024;
 
 /** Name of the root observation of an agent turn (see SessionsService). */
 export const AGENT_TRACE_NAME = 'session.agent';
@@ -119,7 +135,9 @@ export class LangfuseService implements OnModuleDestroy {
 
   /** Resolve the Langfuse base URL: LANGFUSE_BASE_URL preferred, LANGFUSE_HOST fallback. */
   private baseUrl(): string | undefined {
-    return this.config.get<string>('LANGFUSE_BASE_URL') ?? this.config.get<string>('LANGFUSE_HOST');
+    const url =
+      this.config.get<string>('LANGFUSE_BASE_URL') ?? this.config.get<string>('LANGFUSE_HOST');
+    return url?.replace(/\/+$/, '');
   }
 
   constructor(
@@ -135,7 +153,12 @@ export class LangfuseService implements OnModuleDestroy {
           typeof LangfuseSpanProcessor
         >[0],
       );
-      this.provider = new BasicTracerProvider({ spanProcessors: [this.processor] });
+      this.provider = new BasicTracerProvider({
+        spanProcessors: [this.processor],
+        // One huge tool result must not push a whole export batch over the
+        // server's request limit.
+        spanLimits: { attributeValueLengthLimit: MAX_ATTRIBUTE_LENGTH },
+      });
       setLangfuseTracerProvider(this.provider);
       this.logger.log(`Langfuse enabled (baseUrl=${baseUrl ?? 'cloud default'})`);
     } else {
@@ -180,6 +203,13 @@ export class LangfuseService implements OnModuleDestroy {
   }
 
   private handle(root: LangfuseAgent, traceAttributes: Attributes): TraceHandle {
+    // Children still open when the trace ends (the agent threw mid-generation)
+    // are closed as errors: OTel only exports ended spans, and the processor
+    // would otherwise keep tracking them forever.
+    const open = new Set<{
+      update(a: { level?: ObservationLevel; statusMessage?: string }): unknown;
+      end(): void;
+    }>();
     const handle: TraceHandle = {
       id: root.traceId,
       update: (u) => {
@@ -193,7 +223,17 @@ export class LangfuseService implements OnModuleDestroy {
         );
         return handle;
       },
-      end: () => root.end(),
+      end: () => {
+        for (const child of open) {
+          child.update({
+            level: 'ERROR',
+            statusMessage: 'not completed: the agent run ended first',
+          });
+          child.end();
+        }
+        open.clear();
+        root.end();
+      },
       generation: (g) => {
         const generation = root.startObservation(
           g.name,
@@ -206,15 +246,20 @@ export class LangfuseService implements OnModuleDestroy {
           { asType: 'generation' },
         );
         generation.otelSpan.setAttributes(traceAttributes);
+        open.add(generation);
         return {
           end: (r) => {
+            if (!open.delete(generation)) return;
             generation.update(defined({ output: r.output, usageDetails: toUsageDetails(r.usage) }));
             generation.end();
           },
         };
       },
       span: (s) => {
-        const tool = root.startObservation(
+        // Top-level startObservation with the root as explicit parent: unlike
+        // root.startObservation it accepts a start time, so the tool's real
+        // duration shows in Langfuse (spans are recorded after the call).
+        const tool = startObservation(
           s.name,
           defined({
             input: s.input,
@@ -223,7 +268,11 @@ export class LangfuseService implements OnModuleDestroy {
             level: s.level,
             statusMessage: s.statusMessage,
           }),
-          { asType: 'tool' },
+          {
+            asType: 'tool',
+            parentSpanContext: root.otelSpan.spanContext(),
+            ...(s.startTime && { startTime: s.startTime }),
+          },
         );
         tool.otelSpan.setAttributes(traceAttributes);
         return { end: () => tool.end() };
@@ -267,10 +316,12 @@ export class LangfuseService implements OnModuleDestroy {
   }
 
   private async getJson(path: string, params: Record<string, string> = {}): Promise<any | null> {
-    const url = new URL(`${this.apiBase()}${path}`);
-    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     try {
-      const res = await fetch(url.toString(), { headers: { Authorization: this.authHeader() } });
+      const url = new URL(`${this.apiBase()}${path}`);
+      for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+      const res = await fetch(url.toString(), {
+        headers: { Authorization: this.authHeader() },
+      });
       if (!res.ok) {
         this.logger.warn(`Langfuse ${path} answered ${res.status}`);
         return null;
@@ -300,19 +351,15 @@ export class LangfuseService implements OnModuleDestroy {
     params: { pageSize?: number } = {},
   ): Promise<{ items: TraceSummary[]; total: number }> {
     if (!this.provider) return { items: [], total: 0 };
-    const limit = String(Math.min(Math.max(params.pageSize ?? 20, 1), 100));
-    const [body, projectId] = await Promise.all([
-      this.getJson('/api/public/v2/observations', {
-        name: AGENT_TRACE_NAME,
-        fields: 'core,basic,metrics,trace_context',
-        limit,
-      }),
+    const limit = Math.min(Math.max(params.pageSize ?? 20, 1), 100);
+    const [rows, projectId] = await Promise.all([
+      this.recentAgentRoots(limit),
       this.resolveProjectId(),
     ]);
-    if (!body) return { items: [], total: 0 };
+    if (!rows) return { items: [], total: 0 };
     const base = this.apiBase();
-    const items: TraceSummary[] = ((body.data ?? []) as Record<string, any>[]).map((o) => ({
-      id: String(o.traceId),
+    const items: TraceSummary[] = rows.map((o) => ({
+      id: toUuid(String(o.traceId)),
       name: String(o.traceName ?? o.name ?? AGENT_TRACE_NAME),
       sessionId: o.sessionId ?? null,
       status: o.level === 'ERROR' ? 'error' : 'ok',
@@ -321,6 +368,33 @@ export class LangfuseService implements OnModuleDestroy {
       langfuseUrl: projectId ? `${base}/project/${projectId}/traces/${o.traceId}` : null,
     }));
     return { items, total: items.length };
+  }
+
+  /**
+   * v2 pages may hold fewer items than asked — even none — while a cursor
+   * remains, so follow it (bounded) within a recent window.
+   */
+  private async recentAgentRoots(limit: number): Promise<Record<string, any>[] | null> {
+    const rows: Record<string, any>[] = [];
+    const params: Record<string, string> = {
+      name: AGENT_TRACE_NAME,
+      fields: 'core,basic,metrics,trace_context',
+      limit: String(limit),
+      fromStartTime: new Date(Date.now() - TRACE_WINDOW_MS).toISOString(),
+    };
+    for (let page = 0; page < MAX_TRACE_PAGES && rows.length < limit; page++) {
+      const body = await this.getJson('/api/public/v2/observations', params);
+      if (!body) return page === 0 ? null : rows;
+      rows.push(
+        ...((body.data ?? []) as Record<string, any>[]).filter(
+          (o) => typeof o.traceId === 'string' && o.traceId,
+        ),
+      );
+      const cursor = body.meta?.cursor;
+      if (typeof cursor !== 'string' || !cursor) break;
+      params.cursor = cursor;
+    }
+    return rows.slice(0, limit);
   }
 
   /** All observations of one trace; accepts our UUID trace id or the 32-hex form. */

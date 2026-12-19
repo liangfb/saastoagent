@@ -1,3 +1,12 @@
+jest.mock('@langfuse/otel', () => {
+  const actual = jest.requireActual('@langfuse/otel');
+  return {
+    ...actual,
+    LangfuseSpanProcessor: jest.fn((params: unknown) => new actual.LangfuseSpanProcessor(params)),
+  };
+});
+
+import { LangfuseSpanProcessor } from '@langfuse/otel';
 import { InMemorySpanExporter, type ReadableSpan } from '@opentelemetry/sdk-trace-base';
 import { LangfuseService, toLangfuseTraceId, toUsageDetails } from './langfuse.service';
 
@@ -115,11 +124,75 @@ describe('LangfuseService tracing (SDK v6 / OpenTelemetry)', () => {
     expect(late.spanContext().traceId).toBe(TRACE_HEX);
   });
 
+  it('ends an unfinished generation as an error when the trace ends', async () => {
+    const trace = svc.startTrace({ id: TRACE_UUID, name: 'session.agent' });
+    trace.generation({ name: 'Sales.generate', model: 'bedrock:m', input: 'hello' }); // agent threw: never ended
+    trace.update({ output: null, level: 'ERROR', statusMessage: 'model down' }).end();
+    const gen = byName(await exported(), 'Sales.generate');
+    expect(gen.attributes).toMatchObject({
+      'langfuse.observation.level': 'ERROR',
+      'langfuse.observation.model.name': 'bedrock:m',
+    });
+    expect(String(gen.attributes['langfuse.observation.status_message'])).toContain(
+      'not completed',
+    );
+  });
+
+  it('gives tool spans their real duration', async () => {
+    const trace = svc.startTrace({ id: TRACE_UUID, name: 'session.agent' });
+    trace.span({ name: 'tool.slow', startTime: new Date(Date.now() - 500) }).end();
+    trace.end();
+    const tool = byName(await exported(), 'tool.slow');
+    const ms = tool.duration[0] * 1000 + tool.duration[1] / 1e6;
+    expect(ms).toBeGreaterThanOrEqual(490);
+    expect(tool.parentSpanContext?.spanId).toBe(
+      byName(exporter.getFinishedSpans(), 'session.agent').spanContext().spanId,
+    );
+  });
+
+  it('caps very large attribute values so one huge tool result cannot sink a batch', async () => {
+    const trace = svc.startTrace({ id: TRACE_UUID, name: 'session.agent' });
+    trace.span({ name: 'tool.big', output: 'x'.repeat(200_000) }).end();
+    trace.end();
+    const out = String(
+      byName(await exported(), 'tool.big').attributes['langfuse.observation.output'],
+    );
+    expect(out.length).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it('sends spans to the base URL without a trailing slash', async () => {
+    const other = new LangfuseService(
+      configWith({ ...KEYS, LANGFUSE_BASE_URL: 'https://lf/' }) as any,
+      new InMemorySpanExporter(),
+    );
+    const params = (LangfuseSpanProcessor as unknown as jest.Mock).mock.calls.at(-1)[0];
+    expect(params.baseUrl).toBe('https://lf');
+    await other.onModuleDestroy();
+  });
+
   it('still traces when the id is not a UUID', async () => {
     const trace = svc.startTrace({ id: 'not-a-uuid', name: 'session.agent' });
     trace.end();
     const root = byName(await exported(), 'session.agent');
     expect(root.spanContext().traceId).toMatch(/^[0-9a-f]{32}$/);
+  });
+});
+
+describe('LangfuseService shutdown', () => {
+  it('exports remaining spans when the module shuts down', async () => {
+    const exportSpy = jest.fn((spans: ReadableSpan[], done: (r: { code: number }) => void) =>
+      done({ code: 0 }),
+    );
+    const exporter = {
+      export: exportSpy,
+      shutdown: jest.fn(async () => undefined),
+      forceFlush: jest.fn(async () => undefined),
+    };
+    const svc = new LangfuseService(configWith(KEYS) as any, exporter as any);
+    svc.startTrace({ id: TRACE_UUID, name: 'session.agent' }).end();
+    await svc.onModuleDestroy();
+    const names = exportSpy.mock.calls.flatMap((c) => c[0].map((sp: ReadableSpan) => sp.name));
+    expect(names).toContain('session.agent');
   });
 });
 
@@ -184,12 +257,70 @@ describe('LangfuseService trace queries (v2 observations)', () => {
     return fetchMock;
   }
   let svc: LangfuseService;
+  const realFetch = global.fetch;
   beforeEach(() => {
     svc = new LangfuseService(configWith(KEYS) as any, new InMemorySpanExporter());
   });
   afterEach(async () => {
     await svc.onModuleDestroy();
     jest.restoreAllMocks();
+    global.fetch = realFetch;
+  });
+
+  it('follows the cursor past empty pages and bounds the search window', async () => {
+    const pages = [
+      { data: [], meta: { cursor: 'c1' } },
+      { data: [observation], meta: {} },
+    ];
+    const fetchMock = routeFetch({
+      '/api/public/projects': () => json(200, { data: [{ id: 'p1' }] }),
+      '/api/public/v2/observations': () => json(200, pages.shift()),
+    });
+    const { items } = await svc.listTraces({ pageSize: 20 });
+    expect(items).toHaveLength(1);
+    const calls = fetchMock.mock.calls
+      .filter((c: any[]) => String(c[0]).includes('/v2/observations'))
+      .map((c: any[]) => new URL(String(c[0])));
+    expect(calls).toHaveLength(2);
+    expect(calls[1].searchParams.get('cursor')).toBe('c1');
+    const from = Date.parse(String(calls[0].searchParams.get('fromStartTime')));
+    expect(Date.now() - from).toBeGreaterThan(29 * 24 * 3600 * 1000);
+    expect(Date.now() - from).toBeLessThan(31 * 24 * 3600 * 1000);
+  });
+
+  it('stops after a few pages even if every page is empty', async () => {
+    const fetchMock = routeFetch({
+      '/api/public/projects': () => json(200, { data: [{ id: 'p1' }] }),
+      '/api/public/v2/observations': () => json(200, { data: [], meta: { cursor: 'again' } }),
+    });
+    await expect(svc.listTraces({ pageSize: 20 })).resolves.toEqual({ items: [], total: 0 });
+    expect(
+      fetchMock.mock.calls.filter((c: any[]) => String(c[0]).includes('/v2/observations')).length,
+    ).toBeLessThanOrEqual(5);
+  });
+
+  it('skips observations without a trace id', async () => {
+    routeFetch({
+      '/api/public/projects': () => json(200, { data: [{ id: 'p1' }] }),
+      '/api/public/v2/observations': () =>
+        json(200, { data: [{ ...observation, traceId: null }, observation] }),
+    });
+    const { items } = await svc.listTraces({ pageSize: 20 });
+    expect(items.map((i) => i.id)).toEqual(['aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee']);
+  });
+
+  it('retries the project lookup after a failure', async () => {
+    jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+    let projectStatus = 500;
+    routeFetch({
+      '/api/public/projects': () => json(projectStatus, { data: [{ id: 'p1' }] }),
+      '/api/public/v2/observations': () => json(200, { data: [observation] }),
+    });
+    expect((await svc.listTraces({ pageSize: 20 })).items[0].langfuseUrl).toBeNull();
+    projectStatus = 200;
+    expect((await svc.listTraces({ pageSize: 20 })).items[0].langfuseUrl).toBe(
+      `https://lf/project/p1/traces/${TRACE}`,
+    );
   });
 
   it('lists recent agent traces from v2 observations with deep links', async () => {
@@ -201,7 +332,7 @@ describe('LangfuseService trace queries (v2 observations)', () => {
     expect(result).toEqual({
       items: [
         {
-          id: TRACE,
+          id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', // same form as audit logs / error messages
           name: 'session.agent',
           sessionId: 's1',
           status: 'ok',
