@@ -259,7 +259,7 @@ export class SessionsService {
         },
       });
       await this.contexts.complete(context.id);
-      trace.update({ output: responseText });
+      trace.update({ output: responseText }).end();
       this.flushTraces();
 
       return {
@@ -272,7 +272,7 @@ export class SessionsService {
       this.logger.error(`sendMessage failed: ${message}`, (err as Error).stack);
       this.broker.emit(sessionId, { type: 'error', data: { message } });
       await this.contexts.terminate(context.id, 'cancelled' as any, message).catch(() => undefined);
-      trace.update({ output: null, metadata: { error: message } });
+      trace.update({ output: null, level: 'ERROR', statusMessage: message }).end();
       this.flushTraces();
       // Mastra wraps errors raised inside tools (MastraError -> ToolExecutionError
       // -> ...), so look down the cause chain for a deliberate HTTP error such

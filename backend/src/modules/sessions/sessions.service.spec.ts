@@ -15,30 +15,6 @@ jest.mock('../agent-network/agents/react.agent', () => ({
   createReActAgentInstance: jest.fn(() => reactAgent),
 }));
 
-// langfuse SDK uses a dynamic import that breaks jest module resolution.
-jest.mock('langfuse', () => {
-  const noopSpan: any = {
-    end: jest.fn(),
-    update: jest.fn(),
-    span: jest.fn(() => noopSpan),
-    generation: jest.fn(() => noopSpan),
-  };
-  const trace: any = {
-    id: 'trace-1',
-    update: jest.fn(),
-    end: jest.fn(),
-    generation: jest.fn(() => noopSpan),
-    span: jest.fn(() => noopSpan),
-  };
-  return {
-    Langfuse: jest.fn().mockImplementation(() => ({
-      trace: jest.fn(() => trace),
-      flushAsync: jest.fn(async () => undefined),
-      shutdownAsync: jest.fn(async () => undefined),
-    })),
-  };
-});
-
 import { SessionsService } from './sessions.service';
 import { SessionStreamBroker } from './session-stream.broker';
 import { ExecutionContextManager, ExecutionLimitExceededError } from './execution-context.manager';
@@ -85,13 +61,11 @@ function makeContextsMock() {
 function makeTraceMock() {
   const generation = jest.fn(() => ({ end: jest.fn() }));
   const span = jest.fn(() => ({ end: jest.fn() }));
-  const update = jest.fn();
-  return {
-    obj: { generation, span, update, id: 'trace-1' },
-    generation,
-    span,
-    update,
-  };
+  const end = jest.fn();
+  const obj: any = { generation, span, end, id: 'trace-1' };
+  const update = jest.fn(() => obj);
+  obj.update = update;
+  return { obj, generation, span, update, end };
 }
 
 describe('SessionsService.sendMessage', () => {
@@ -101,6 +75,7 @@ describe('SessionsService.sendMessage', () => {
   let contexts: ExecutionContextManager;
   let memory: { search: jest.Mock; store: jest.Mock };
   let langfuse: { startTrace: jest.Mock; flush: jest.Mock };
+  let trace: ReturnType<typeof makeTraceMock>;
   let mastra: { resolveModel: jest.Mock };
   let mcpClient: { getOrCreate: jest.Mock; closeSession: jest.Mock };
   let registrar: { toMastraTool: jest.Mock };
@@ -116,7 +91,7 @@ describe('SessionsService.sendMessage', () => {
       search: jest.fn(async () => [{ id: 'mem1', memory: 'prefers DHL' }]),
       store: jest.fn(async () => undefined),
     };
-    const trace = makeTraceMock();
+    trace = makeTraceMock();
     langfuse = {
       startTrace: jest.fn(() => trace.obj),
       flush: jest.fn(async () => undefined),
@@ -384,6 +359,23 @@ describe('SessionsService.sendMessage', () => {
 
     const result = await svc.sendMessage('s1', { content: 'hi' }, 'u1');
     expect(result.content).toBe('ok');
+  });
+
+  it('ends the trace so it is exported, marking failures as errors', async () => {
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1',
+      userId: 'u1',
+      agent: { id: 'a1', name: 'Sales', agentType: 'specialist', systemPrompt: 'x', llmConfig: { provider: 'anthropic', modelId: 'claude-sonnet' } },
+    });
+    reactAgent.generateLegacy.mockResolvedValueOnce({ text: 'ok', toolCalls: [] });
+    await svc.sendMessage('s1', { content: 'hi' }, 'u1');
+    expect(trace.update).toHaveBeenCalledWith({ output: 'ok' });
+    expect(trace.end).toHaveBeenCalledTimes(1);
+
+    reactAgent.generateLegacy.mockRejectedValueOnce(new Error('model down'));
+    await svc.sendMessage('s1', { content: 'hi' }, 'u1').catch(() => undefined);
+    expect(trace.update).toHaveBeenLastCalledWith({ output: null, level: 'ERROR', statusMessage: 'model down' });
+    expect(trace.end).toHaveBeenCalledTimes(2);
   });
 
   it('answers without waiting for memory storage or trace flushing', async () => {

@@ -1,11 +1,3 @@
-jest.mock('langfuse', () => ({
-  Langfuse: jest.fn().mockImplementation(() => ({
-    trace: jest.fn(),
-    flushAsync: jest.fn(async () => undefined),
-    shutdownAsync: jest.fn(async () => undefined),
-  })),
-}));
-
 import { ObservabilityService } from './observability.service';
 
 describe('ObservabilityService logs', () => {
