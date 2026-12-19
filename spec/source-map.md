@@ -116,7 +116,7 @@ modules/
 │   ├── observability.module.ts
 │   ├── observability.controller.ts — LogsController + TracesController (Langfuse proxy)
 │   ├── observability.service.ts    — Log queries, Trace proxy, annotation
-│   └── langfuse.service.ts         — Langfuse REST API: trace creation/query/annotation
+│   └── langfuse.service.ts         — Langfuse SDK v6 (OTel): one trace per agent turn (agent/generation/tool); Traces tab via v2 observations
 │
 ├── policies/
 │   ├── policies.module.ts

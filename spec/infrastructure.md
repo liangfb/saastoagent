@@ -27,7 +27,6 @@ The paths below are served under that ALB host:
 | Backend API | `/api` | NestJS REST API (global prefix `/api/v1`) |
 | Swagger Docs | `/api/docs` | API documentation |
 | Health Check | `/health` | Health check |
-| Langfuse | `/langfuse` | Agent execution tracing UI |
 | Grafana | `/grafana` | Monitoring dashboards |
 
 In-cluster services (Pod-to-Pod communication only, not exposed via ALB):
@@ -81,7 +80,8 @@ outputs.tf         — All resource outputs (endpoints, ARNs)
 
 > Note: there is no separate worker manifest (processors run inside backend),
 > no init-db Job (migrations run via `prisma migrate deploy`), and no Langfuse
-> manifest (tracing uses Langfuse Cloud).
+> manifest (tracing uses Langfuse Cloud, `https://us.cloud.langfuse.com`, via SDK v6 / OpenTelemetry;
+> the Logs → Traces tab deep-links into it).
 
 ## Scripts (`infra/scripts/`)
 
