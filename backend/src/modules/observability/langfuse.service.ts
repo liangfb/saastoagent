@@ -59,6 +59,20 @@ export interface TraceHandle {
 /** Injection token for a custom span exporter (tests use an in-memory one). */
 export const LANGFUSE_SPAN_EXPORTER = Symbol('LANGFUSE_SPAN_EXPORTER');
 
+/** Name of the root observation of an agent turn (see SessionsService). */
+export const AGENT_TRACE_NAME = 'session.agent';
+
+/** Row of the Traces tab (mirrors `Trace` in frontend/src/types/api.ts). */
+export interface TraceSummary {
+  id: string;
+  name: string;
+  sessionId: string | null;
+  status: string;
+  duration: number | null;
+  createdAt: string;
+  langfuseUrl: string | null;
+}
+
 /** Our trace ids are UUIDs; without dashes they are valid 32-hex OTel trace ids. */
 export function toLangfuseTraceId(id?: string): string | undefined {
   if (!id) return undefined;
@@ -237,58 +251,89 @@ export class LangfuseService implements OnModuleDestroy {
   }
 
   // ============================================================
-  // HTTP-level Trace querying (used by Observability controller)
+  // Trace queries (Observability → Traces tab), Langfuse v2 observations API
   // ============================================================
 
-  async listTraces(params: { page?: number; pageSize?: number } = {}) {
-    if (!this.provider) return { items: [], total: 0 };
-    const host = this.baseUrl();
+  private projectId: Promise<string | null> | null = null;
+
+  private authHeader(): string {
     const publicKey = this.config.get<string>('LANGFUSE_PUBLIC_KEY');
     const secretKey = this.config.get<string>('LANGFUSE_SECRET_KEY');
-    if (!host || !publicKey || !secretKey) return { items: [], total: 0 };
-    const url = new URL('/api/public/traces', host);
-    if (params.page) url.searchParams.set('page', String(params.page));
-    if (params.pageSize) url.searchParams.set('limit', String(params.pageSize));
+    return `Basic ${Buffer.from(`${publicKey}:${secretKey}`).toString('base64')}`;
+  }
+
+  private apiBase(): string {
+    return (this.baseUrl() ?? 'https://cloud.langfuse.com').replace(/\/$/, '');
+  }
+
+  private async getJson(path: string, params: Record<string, string> = {}): Promise<any | null> {
+    const url = new URL(`${this.apiBase()}${path}`);
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     try {
-      const auth = Buffer.from(`${publicKey}:${secretKey}`).toString('base64');
-      const res = await fetch(url.toString(), {
-        headers: { Authorization: `Basic ${auth}` },
-      });
-      if (!res.ok) return { items: [], total: 0 };
-      const payload = (await res.json()) as any;
-      const base = host.replace(/\/$/, '');
-      // Each trace carries an htmlPath (/project/<id>/traces/<id>) from Langfuse;
-      // join it to the base URL so the UI can deep-link straight to the trace.
-      const items = ((payload.data ?? []) as Record<string, unknown>[]).map((t) => ({
-        ...t,
-        langfuseUrl: typeof t.htmlPath === 'string' ? `${base}${t.htmlPath}` : null,
-      }));
-      return {
-        items,
-        total: payload.meta?.totalItems ?? payload.meta?.total ?? 0,
-      };
+      const res = await fetch(url.toString(), { headers: { Authorization: this.authHeader() } });
+      if (!res.ok) {
+        this.logger.warn(`Langfuse ${path} answered ${res.status}`);
+        return null;
+      }
+      return await res.json();
     } catch (err) {
-      this.logger.warn(`Langfuse list traces failed: ${(err as Error).message}`);
-      return { items: [], total: 0 };
+      this.logger.warn(`Langfuse ${path} failed: ${(err as Error).message}`);
+      return null;
     }
   }
 
-  async getTrace(id: string): Promise<unknown | null> {
-    const host = this.baseUrl();
-    const publicKey = this.config.get<string>('LANGFUSE_PUBLIC_KEY');
-    const secretKey = this.config.get<string>('LANGFUSE_SECRET_KEY');
-    if (!host || !publicKey || !secretKey) return null;
-    try {
-      const auth = Buffer.from(`${publicKey}:${secretKey}`).toString('base64');
-      const res = await fetch(`${host}/api/public/traces/${id}`, {
-        headers: { Authorization: `Basic ${auth}` },
+  /** The project the API keys belong to (for deep links); resolved once. */
+  private resolveProjectId(): Promise<string | null> {
+    if (!this.projectId) {
+      this.projectId = this.getJson('/api/public/projects').then((body) => {
+        const id = body?.data?.[0]?.id;
+        if (typeof id === 'string') return id;
+        this.projectId = null; // retry next time
+        return null;
       });
-      if (!res.ok) return null;
-      return await res.json();
-    } catch (err) {
-      this.logger.warn(`Langfuse get trace failed: ${(err as Error).message}`);
-      return null;
     }
+    return this.projectId;
+  }
+
+  /** Latest agent turns (root observations named `session.agent`), newest first. */
+  async listTraces(
+    params: { pageSize?: number } = {},
+  ): Promise<{ items: TraceSummary[]; total: number }> {
+    if (!this.provider) return { items: [], total: 0 };
+    const limit = String(Math.min(Math.max(params.pageSize ?? 20, 1), 100));
+    const [body, projectId] = await Promise.all([
+      this.getJson('/api/public/v2/observations', {
+        name: AGENT_TRACE_NAME,
+        fields: 'core,basic,metrics,trace_context',
+        limit,
+      }),
+      this.resolveProjectId(),
+    ]);
+    if (!body) return { items: [], total: 0 };
+    const base = this.apiBase();
+    const items: TraceSummary[] = ((body.data ?? []) as Record<string, any>[]).map((o) => ({
+      id: String(o.traceId),
+      name: String(o.traceName ?? o.name ?? AGENT_TRACE_NAME),
+      sessionId: o.sessionId ?? null,
+      status: o.level === 'ERROR' ? 'error' : 'ok',
+      duration: typeof o.latency === 'number' ? Math.round(o.latency * 1000) : null,
+      createdAt: String(o.startTime),
+      langfuseUrl: projectId ? `${base}/project/${projectId}/traces/${o.traceId}` : null,
+    }));
+    return { items, total: items.length };
+  }
+
+  /** All observations of one trace; accepts our UUID trace id or the 32-hex form. */
+  async getTrace(id: string): Promise<{ id: string; observations: unknown[] } | null> {
+    if (!this.provider) return null;
+    const traceId = toLangfuseTraceId(id) ?? id;
+    const body = await this.getJson('/api/public/v2/observations', {
+      traceId,
+      fields: 'core,basic,io,metrics',
+      limit: '100',
+    });
+    const observations = (body?.data ?? []) as unknown[];
+    return observations.length > 0 ? { id: traceId, observations } : null;
   }
 }
 

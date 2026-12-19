@@ -157,65 +157,133 @@ describe('trace id and usage mapping', () => {
   });
 });
 
-describe('LangfuseService trace queries', () => {
-  it('listTraces hits the Langfuse REST API with Basic auth', async () => {
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [{ id: 't1' }], meta: { totalItems: 5 } }),
+describe('LangfuseService trace queries (v2 observations)', () => {
+  const TRACE = 'aaaaaaaabbbb4ccc8dddeeeeeeeeeeee';
+  const observation = {
+    id: 'o1',
+    traceId: TRACE,
+    name: 'session.agent',
+    traceName: 'session.agent',
+    sessionId: 's1',
+    startTime: '2026-12-19T01:00:00.000Z',
+    latency: 1.5,
+    level: 'DEFAULT',
+  };
+  const json = (status: number, body: unknown) => ({
+    ok: status < 400,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
+  function routeFetch(routes: Record<string, () => unknown>) {
+    const fetchMock = jest.fn(async (url: string) => {
+      const key = Object.keys(routes).find((k) => String(url).includes(k));
+      return key ? routes[key]() : json(404, {});
     });
     (global as any).fetch = fetchMock;
-    const svc = new LangfuseService(
-      configWith({
-        LANGFUSE_PUBLIC_KEY: 'pk',
-        LANGFUSE_SECRET_KEY: 'sk',
-        LANGFUSE_BASE_URL: 'http://langfuse',
-      }) as any,
-    );
-    const result = await svc.listTraces({ page: 2, pageSize: 10 });
-    expect(result.total).toBe(5);
-    expect(result.items).toEqual([{ id: 't1', langfuseUrl: null }]);
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toContain('/api/public/traces');
-    expect(String(url)).toContain('page=2');
-    expect(String(url)).toContain('limit=10');
-    expect((init as any).headers.Authorization).toMatch(/^Basic /);
+    return fetchMock;
+  }
+  let svc: LangfuseService;
+  beforeEach(() => {
+    svc = new LangfuseService(configWith(KEYS) as any, new InMemorySpanExporter());
+  });
+  afterEach(async () => {
+    await svc.onModuleDestroy();
+    jest.restoreAllMocks();
   });
 
-  it('listTraces enriches items with a langfuseUrl from htmlPath', async () => {
-    (global as any).fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        data: [
-          { id: 't1', htmlPath: '/project/p1/traces/t1' },
-          { id: 't2', htmlPath: null },
-        ],
-        meta: { totalItems: 2 },
-      }),
+  it('lists recent agent traces from v2 observations with deep links', async () => {
+    const fetchMock = routeFetch({
+      '/api/public/projects': () => json(200, { data: [{ id: 'p1' }] }),
+      '/api/public/v2/observations': () => json(200, { data: [observation], meta: {} }),
     });
-    const svc = new LangfuseService(
-      configWith({
-        LANGFUSE_PUBLIC_KEY: 'pk',
-        LANGFUSE_SECRET_KEY: 'sk',
-        LANGFUSE_BASE_URL: 'http://langfuse/',
-      }) as any,
+    const result = await svc.listTraces({ pageSize: 20 });
+    expect(result).toEqual({
+      items: [
+        {
+          id: TRACE,
+          name: 'session.agent',
+          sessionId: 's1',
+          status: 'ok',
+          duration: 1500,
+          createdAt: '2026-12-19T01:00:00.000Z',
+          langfuseUrl: `https://lf/project/p1/traces/${TRACE}`,
+        },
+      ],
+      total: 1,
+    });
+    const obsCall = fetchMock.mock.calls.find((c: any[]) =>
+      String(c[0]).includes('/v2/observations'),
+    ) as any[];
+    const url = new URL(String(obsCall[0]));
+    expect(url.searchParams.get('name')).toBe('session.agent');
+    expect(url.searchParams.get('fields')).toBe('core,basic,metrics,trace_context');
+    expect(url.searchParams.get('limit')).toBe('20');
+    expect(obsCall[1].headers.Authorization).toBe(
+      'Basic ' + Buffer.from('pk:sk').toString('base64'),
     );
-    const result = await svc.listTraces();
-    expect(result.items[0]).toMatchObject({
-      id: 't1',
-      langfuseUrl: 'http://langfuse/project/p1/traces/t1',
-    });
-    expect(result.items[1]).toMatchObject({ id: 't2', langfuseUrl: null });
+    // project id is resolved once
+    await svc.listTraces({ pageSize: 20 });
+    expect(
+      fetchMock.mock.calls.filter((c: any[]) => String(c[0]).includes('/api/public/projects')),
+    ).toHaveLength(1);
   });
 
-  it('listTraces returns empty result when unreachable', async () => {
-    (global as any).fetch = jest.fn().mockRejectedValue(new Error('down'));
-    const svc = new LangfuseService(
-      configWith({
-        LANGFUSE_PUBLIC_KEY: 'pk',
-        LANGFUSE_SECRET_KEY: 'sk',
-        LANGFUSE_BASE_URL: 'http://langfuse',
-      }) as any,
+  it('marks traces whose root failed', async () => {
+    routeFetch({
+      '/api/public/projects': () => json(200, { data: [{ id: 'p1' }] }),
+      '/api/public/v2/observations': () =>
+        json(200, { data: [{ ...observation, level: 'ERROR', latency: null }] }),
+    });
+    const [item] = (await svc.listTraces({ pageSize: 20 })).items;
+    expect(item).toMatchObject({ status: 'error', duration: null });
+  });
+
+  it('returns no traces and warns when Langfuse answers an error', async () => {
+    const warn = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+    routeFetch({
+      '/api/public/projects': () => json(200, { data: [{ id: 'p1' }] }),
+      '/api/public/v2/observations': () => json(410, { error: 'LANGFUSE_V3_API_REMOVED' }),
+    });
+    await expect(svc.listTraces({ pageSize: 20 })).resolves.toEqual({ items: [], total: 0 });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('410'));
+  });
+
+  it('leaves the deep link empty when the project cannot be resolved', async () => {
+    jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+    routeFetch({
+      '/api/public/projects': () => json(500, {}),
+      '/api/public/v2/observations': () => json(200, { data: [observation] }),
+    });
+    const [item] = (await svc.listTraces({ pageSize: 20 })).items;
+    expect(item.langfuseUrl).toBeNull();
+  });
+
+  it('getTrace returns the observations of one trace', async () => {
+    const fetchMock = routeFetch({
+      '/api/public/v2/observations': () =>
+        json(200, { data: [observation, { ...observation, id: 'o2', name: 'tool.x' }] }),
+    });
+    const trace = await svc.getTrace('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    expect(trace).toEqual({
+      id: TRACE,
+      observations: [observation, { ...observation, id: 'o2', name: 'tool.x' }],
+    });
+    expect(new URL(String((fetchMock.mock.calls[0] as any[])[0])).searchParams.get('traceId')).toBe(
+      TRACE,
     );
-    await expect(svc.listTraces()).resolves.toEqual({ items: [], total: 0 });
+  });
+
+  it('getTrace is null for an unknown trace', async () => {
+    routeFetch({ '/api/public/v2/observations': () => json(200, { data: [] }) });
+    await expect(svc.getTrace('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')).resolves.toBeNull();
+  });
+
+  it('does not call Langfuse when disabled', async () => {
+    const fetchMock = routeFetch({});
+    const disabled = new LangfuseService(configWith({}) as any);
+    await expect(disabled.listTraces({ pageSize: 20 })).resolves.toEqual({ items: [], total: 0 });
+    await expect(disabled.getTrace('x')).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
