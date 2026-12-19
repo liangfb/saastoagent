@@ -1,11 +1,3 @@
-jest.mock('langfuse', () => ({
-  Langfuse: jest.fn().mockImplementation(() => ({
-    trace: jest.fn(),
-    flushAsync: jest.fn(async () => undefined),
-    shutdownAsync: jest.fn(async () => undefined),
-  })),
-}));
-
 import { ObservabilityService } from './observability.service';
 
 describe('ObservabilityService logs', () => {
@@ -77,5 +69,15 @@ describe('ObservabilityService logs', () => {
         timestamp: createdAt.toISOString(),
       }),
     );
+  });
+});
+
+describe('ObservabilityService traces', () => {
+  it('returns the latest traces as page 1 (Langfuse v2 is cursor-paged, no page jumps)', async () => {
+    const listTraces = jest.fn(async () => ({ items: [{ id: 't1' }], total: 1 }));
+    const service = new ObservabilityService({} as any, { listTraces, getTrace: jest.fn() } as any);
+    const result: any = await service.findAllTraces({ page: '3', pageSize: '10' });
+    expect(listTraces).toHaveBeenCalledWith({ pageSize: 10 });
+    expect(result).toMatchObject({ items: [{ id: 't1' }], total: 1, page: 1, pageSize: 10 });
   });
 });

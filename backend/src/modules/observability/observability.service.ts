@@ -95,11 +95,9 @@ export class ObservabilityService {
 
   async findAllTraces(query: unknown) {
     const pq: PaginationQuery = paginationQuerySchema.parse(query);
-    const { items, total } = await this.langfuse.listTraces({
-      page: pq.page,
-      pageSize: pq.pageSize,
-    });
-    return paginate(items, total, pq);
+    // Langfuse v2 observations are cursor-paged: always the latest page.
+    const { items, total } = await this.langfuse.listTraces({ pageSize: pq.pageSize });
+    return paginate(items, total, { ...pq, page: 1 });
   }
 
   async findTraceById(id: string) {

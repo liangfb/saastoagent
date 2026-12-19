@@ -26,7 +26,7 @@ import { HISTORY_LIMIT, toConversationHistory } from './conversation-history';
 import { safeErrorReason } from '../shared/error-reason';
 import { LangfuseService } from '../observability/langfuse.service';
 import { AuditLogService } from '../observability/audit-log.service';
-import { hashForAudit, sanitizeForAudit } from '../observability/audit-log.utils';
+import { hashForAudit, redactSecrets, sanitizeForAudit } from '../observability/audit-log.utils';
 import type { McpTool } from '@prisma/client';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { PolicyEngineService } from '../policies/policy-engine.service';
@@ -259,7 +259,7 @@ export class SessionsService {
         },
       });
       await this.contexts.complete(context.id);
-      trace.update({ output: responseText });
+      trace.update({ output: responseText }).end();
       this.flushTraces();
 
       return {
@@ -272,7 +272,7 @@ export class SessionsService {
       this.logger.error(`sendMessage failed: ${message}`, (err as Error).stack);
       this.broker.emit(sessionId, { type: 'error', data: { message } });
       await this.contexts.terminate(context.id, 'cancelled' as any, message).catch(() => undefined);
-      trace.update({ output: null, metadata: { error: message } });
+      trace.update({ output: null, level: 'ERROR', statusMessage: message }).end();
       this.flushTraces();
       // Mastra wraps errors raised inside tools (MastraError -> ToolExecutionError
       // -> ...), so look down the cause chain for a deliberate HTTP error such
@@ -414,8 +414,8 @@ export class SessionsService {
               trace
                 .span({
                   name: `tool.${toolName}`,
-                  input: undefined,
-                  output: result,
+                  startTime: new Date(Date.now() - durationMs),
+                  output: redactSecrets(result),
                   metadata: { durationMs, mcpServerId: serverId },
                 })
                 .end();
@@ -448,6 +448,7 @@ export class SessionsService {
               trace
                 .span({
                   name: `tool.${toolName}`,
+                  startTime: new Date(Date.now() - durationMs),
                   metadata: { durationMs, mcpServerId: serverId },
                   level: 'ERROR',
                   statusMessage: error.message,
