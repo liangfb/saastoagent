@@ -1,6 +1,7 @@
 import axios from 'axios';
 import type { ApiResponse } from '@/types/api';
 import { useAuthStore } from '@/stores/auth.store';
+import { apiErrorMessage } from '@/lib/api-error';
 
 const apiClient = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
@@ -28,8 +29,7 @@ apiClient.interceptors.response.use(
     if (error.response?.status === 401) {
       useAuthStore.getState().logout();
     }
-    const msg = error.response?.data?.message || error.message;
-    return Promise.reject(new Error(msg));
+    return Promise.reject(new Error(apiErrorMessage(error.response?.status, error.response?.data, error.message)));
   },
 );
 

@@ -129,6 +129,17 @@ export class MemoryService {
   }
 
   /**
+   * Delete every memory recorded for an agent (all users). Used when the
+   * agent itself is deleted so its memories do not outlive it.
+   */
+  async deleteByAgent(agentId: string): Promise<void> {
+    await firstValueFrom(
+      this.http.delete(`${this.baseUrl}/api/v1/memories/`, { params: { agent_id: agentId } }),
+    );
+    this.logger.debug(`Deleted all memories for agent=${agentId}`);
+  }
+
+  /**
    * Get modification history for a specific memory.
    */
   async history(memoryId: string): Promise<unknown[]> {

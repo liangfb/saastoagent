@@ -125,10 +125,23 @@ NS="${K8S_NAMESPACE}"
 ```bash
 aws --version            # AWS CLI v2
 kubectl version --client # kubectl
-docker --version         # Docker Desktop (must be running)
-node --version           # Node.js 18+ (for Prisma migrations)
+docker --version         # Docker Desktop (must be running) — or Podman, see below
+node --version           # Node.js 24 LTS (see .nvmrc; for Prisma migrations)
 npx prisma --version     # Prisma CLI
 ```
+
+**Docker or Podman.** The deploy scripts pick the container CLI via
+`infra/scripts/lib/container-cli.sh`: `CONTAINER_CLI` if set (e.g.
+`CONTAINER_CLI=podman ./infra/scripts/deploy-test-env.sh`), otherwise `docker`,
+then `podman`. Podman on macOS needs a running machine first:
+
+```bash
+podman machine init --cpus 4 --memory 8192 --disk-size 60   # once
+podman machine start
+```
+
+Podman accepts the same `login` / `build --platform linux/amd64` / `push`
+commands used below; substitute `podman` for `docker` when running them by hand.
 
 ### 1.2 AWS Credentials
 
@@ -153,6 +166,39 @@ aws eks update-kubeconfig --region "${AWS_REGION}" --name "${EKS_CLUSTER_NAME}"
 kubectl get nodes
 kubectl get pods -n "${K8S_NAMESPACE}"
 ```
+
+**Cluster access.** Terraform (`infra/eks.tf`) grants `AmazonEKSClusterAdminPolicy`
+only to the identity that ran `terraform apply` (the IAM user `fengbiao`). On
+2026-12-16 a second access entry was added **outside Terraform** for the IAM
+Identity Center role `AWSReservedSSO_AdministratorAccess_79c6196c89eab914`
+(cluster scope, `AmazonEKSClusterAdminPolicy`) so SSO sessions can run
+`kubectl`. Do not run `terraform apply` from an SSO session without first
+pinning the deployer principal: `data.aws_caller_identity.current.arn` would
+resolve to the SSO session and Terraform would try to replace the deployer entry.
+(Since 2026-12-18 the principal is pinned via `deployer_principal_arn` in
+`terraform.tfvars`, and the SSO entry is codified as `aws_eks_access_entry.sso_admin`.)
+
+**Bedrock credentials (no static keys).** Since 2026-12-18 neither `app-secrets`
+nor the LLM config rows hold AWS access keys. The backend (ServiceAccount
+`backend-mcp-manager`) and mem0 (ServiceAccount `mem0`) get short-lived
+credentials through **EKS Pod Identity** → IAM role
+`agentic-mesh-dev-bedrock-invoke` (`bedrock:InvokeModel*` only). This needs the
+`eks-pod-identity-agent` add-on (also used by the EBS CSI driver). The backend
+falls back to the AWS default credential chain whenever an LLM config has no
+`accessKeyId`/`secretAccessKey`; explicit keys in a config still take precedence.
+
+**Applying manifests by hand.** The runtime `infra/k8s/*.yaml` still contain the
+`ACCOUNT_ID` image placeholder that `deploy-k8s.sh` substitutes. A raw
+`kubectl apply -f infra/k8s/13-mem0.yaml` produces `InvalidImageName`; either use
+`deploy-k8s.sh` or follow it with `kubectl set image`.
+
+**Terraform state** is a local file (`infra/terraform.tfstate`, git-ignored).
+The resources created by hand during the 2026-12 repairs were imported and the
+configuration applied on 2026-12-18; `terraform plan` now reports **no changes**.
+The EBS CSI driver is again the managed `aws-ebs-csi-driver` add-on using the
+Terraform IRSA role `agentic-mesh-dev-ebs-csi` (the console-created Pod Identity
+association was removed; the console role `AmazonEKSPodIdentityAmazonEBSCSIDriverRole`
+is now unused). Back up `terraform.tfstate` before every apply.
 
 ### 1.4 ECR Login
 
@@ -219,6 +265,32 @@ The script automatically:
 > Note: this script only **updates** existing resources (and builds the
 > mcp-runtime image). For a fresh cluster, bootstrap base resources first with
 > `deploy-k8s.sh` — see [Section 0](#0-required-configuration-files).
+
+### 2.1 Local smoke test (no cluster)
+
+Before deploying — and at the end of every upgrade phase — verify that the
+images build and boot locally:
+
+```bash
+export PATH="/opt/homebrew/opt/node@24/bin:$PATH"   # Node 24 (Homebrew keg-only)
+(cd backend && npm ci)                               # needed for `prisma db push`
+podman machine start                                 # if using Podman
+./infra/scripts/local-smoke.sh                       # prints "SMOKE OK"
+```
+
+The script builds `backend`, `frontend` and `mcp-runtime` (`--platform
+linux/amd64`; slow on Apple Silicon because of emulation), starts
+`postgres:16-alpine` + `redis:7-alpine`, initialises the schema with
+`prisma db push` (the migration chain has no baseline migration, so
+`migrate deploy` cannot build an empty database), runs the three containers
+and probes `/health` (backend, frontend) and `/healthz` (mcp-runtime). All its
+containers are named `am-smoke-*` and are removed (with their anonymous
+volumes) before start and on exit, including after a failed run; a failed image
+build prints the last 50 lines of its build output. Ports used on the host: 55432, 56379, 18000, 18001, 18080.
+
+> The backend reads Redis from two places — `REDIS_URL` (cache / pub-sub) and
+> `REDIS_HOST` + `REDIS_PORT` (BullMQ, `core.module.ts`) — so any environment
+> must set all three (the K8s secret template already does).
 
 ---
 

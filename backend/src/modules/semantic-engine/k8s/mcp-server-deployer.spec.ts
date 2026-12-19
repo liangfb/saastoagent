@@ -2,6 +2,7 @@ jest.mock('@kubernetes/client-node', () => ({
   KubeConfig: jest.fn().mockImplementation(() => ({
     loadFromCluster: jest.fn(),
     loadFromDefault: jest.fn(),
+    getCurrentCluster: jest.fn().mockReturnValue({ name: 'test', server: 'https://k8s.test' }),
     makeApiClient: jest.fn().mockReturnValue({}),
   })),
   CoreV1Api: jest.fn(),
@@ -26,6 +27,7 @@ const k8sMock = {
   waitForDeploymentScaled: jest.fn().mockResolvedValue({ ok: true }),
   deploymentExists: jest.fn().mockResolvedValue(true),
   deleteByLabel: jest.fn().mockResolvedValue(undefined),
+  deleteSecret: jest.fn().mockResolvedValue(undefined),
   scaleDeployment: jest.fn().mockResolvedValue(undefined),
   getPodLogs: jest.fn().mockResolvedValue('log-line-1'),
 };
@@ -142,5 +144,22 @@ describe('McpServerDeployer', () => {
       1,
       30_000,
     );
+  });
+
+  it('removes a leftover credential Secret once the source no longer has a credential', async () => {
+    const order: string[] = [];
+    k8sMock.waitForDeploymentReady.mockImplementationOnce(async () => { order.push('ready'); return { ready: true }; });
+    k8sMock.deleteSecret.mockImplementationOnce(async () => { order.push('deleteSecret'); });
+    const result = await deployer.deploy(makeInputs({ credentialSecret: null }));
+    expect(k8sMock.deleteSecret).toHaveBeenCalledWith('agentic-mesh', `${result.slug}-cred`);
+    expect(order).toEqual(['ready', 'deleteSecret']);
+  });
+
+  it('keeps the credential Secret when the source has a credential', async () => {
+    await deployer.deploy(
+      makeInputs({ credentialSecret: { authType: 'bearer_token', data: { BEARER_TOKEN: 't' }, version: 'c:1' } }),
+    );
+    expect(k8sMock.applySecret).toHaveBeenCalled();
+    expect(k8sMock.deleteSecret).not.toHaveBeenCalled();
   });
 });

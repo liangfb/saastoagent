@@ -7,19 +7,18 @@ resource "aws_security_group" "alb" {
   tags = { Name = "${local.name_prefix}-alb" }
 }
 
-resource "aws_vpc_security_group_ingress_rule" "alb_http" {
-  security_group_id = aws_security_group.alb.id
-  cidr_ipv4         = "0.0.0.0/0"
-  from_port         = 80
-  to_port           = 80
-  ip_protocol       = "tcp"
+# The ALB is only reachable through CloudFront: ingress is limited to the
+# AWS-managed CloudFront origin-facing prefix list (hardened by hand before
+# 2026-12; the original 0.0.0.0/0 rules on 80/443 no longer exist).
+data "aws_ec2_managed_prefix_list" "cloudfront_origin_facing" {
+  name = "com.amazonaws.global.cloudfront.origin-facing"
 }
 
-resource "aws_vpc_security_group_ingress_rule" "alb_https" {
+resource "aws_vpc_security_group_ingress_rule" "alb_http_from_cloudfront" {
   security_group_id = aws_security_group.alb.id
-  cidr_ipv4         = "0.0.0.0/0"
-  from_port         = 443
-  to_port           = 443
+  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront_origin_facing.id
+  from_port         = 80
+  to_port           = 80
   ip_protocol       = "tcp"
 }
 

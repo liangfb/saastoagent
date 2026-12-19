@@ -9,7 +9,7 @@ interface OpenapiState {
   error: string | null;
   selectedSourceId: string | null;
   fetchItems: () => Promise<void>;
-  createItem: (data: Partial<OpenapiSource>) => Promise<void>;
+  createItem: (data: Partial<OpenapiSource>) => Promise<OpenapiSource>;
   updateItem: (id: string, data: Partial<OpenapiSource>) => Promise<void>;
   deleteItem: (id: string) => Promise<void>;
   setSelected: (id: string | null) => void;
@@ -30,8 +30,9 @@ export const useOpenapiStore = create<OpenapiState>((set, get) => ({
     }
   },
   createItem: async (data) => {
-    await openapiSourcesApi.create(data);
+    const created = (await openapiSourcesApi.create(data)) as unknown as OpenapiSource;
     await get().fetchItems();
+    return created;
   },
   updateItem: async (id, data) => {
     await openapiSourcesApi.update(id, data);

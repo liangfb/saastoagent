@@ -1,4 +1,4 @@
-mem0ai>=1.0.0
+mem0ai==2.0.4
 opensearch-py>=2.4.0
 fastapi>=0.115.0
 uvicorn>=0.30.0

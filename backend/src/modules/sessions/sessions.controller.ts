@@ -12,10 +12,11 @@ import {
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { Observable, map } from 'rxjs';
 import { SessionsService } from './sessions.service';
+import { withHeartbeat } from './sse-heartbeat';
 import { ZodValidationPipe } from '../../core/pipes/zod-validation.pipe';
 import { Public } from '../../core/decorators/public.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
-import { createSessionSchema } from './dto/session.dto';
+import { createSessionSchema, sendMessageSchema, type SendMessageDto } from './dto/session.dto';
 
 // All routes are protected by the global JwtAuthGuard except the SSE stream
 // (opted out with @Public()), since EventSource cannot send an Authorization
@@ -58,7 +59,7 @@ export class SessionsController {
   sendMessage(
     @CurrentUser('sub') userId: string,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: any,
+    @Body(new ZodValidationPipe(sendMessageSchema)) dto: SendMessageDto,
   ) {
     return this.service.sendMessage(id, dto, userId);
   }
@@ -70,7 +71,7 @@ export class SessionsController {
   @Sse(':id/stream')
   @ApiOperation({ summary: 'Agent response stream (SSE)' })
   stream(@Param('id', ParseUUIDPipe) id: string): Observable<MessageEvent> {
-    return this.service.streamEvents(id).pipe(
+    const events = this.service.streamEvents(id).pipe(
       map(
         (event) =>
           ({
@@ -79,5 +80,7 @@ export class SessionsController {
           }) as unknown as MessageEvent,
       ),
     );
+    // 'ping' is not a trace event type, so the Playground ignores it.
+    return withHeartbeat(events, () => ({ type: 'ping', data: {} }) as unknown as MessageEvent);
   }
 }

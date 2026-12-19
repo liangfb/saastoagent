@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { MemoryService } from './memory/memory.service';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import {
   type PaginationQuery,
@@ -16,9 +17,12 @@ import { AuditLogService } from '../observability/audit-log.service';
 
 @Injectable()
 export class AgentNetworkService {
+  private readonly logger = new Logger(AgentNetworkService.name);
+
   constructor(
     private prisma: PrismaService,
     private readonly auditLog?: AuditLogService,
+    @Optional() private readonly memory?: MemoryService,
   ) {}
 
   // ============================================================
@@ -67,7 +71,11 @@ export class AgentNetworkService {
       include: {
         llmConfig: { select: { id: true, name: true, provider: true, modelId: true } },
         mcpBindings: {
-          include: { mcpTool: { select: { id: true, toolName: true, toolDescription: true } } },
+          include: {
+            mcpTool: {
+              select: { id: true, toolName: true, toolDescription: true, mcpServerId: true },
+            },
+          },
         },
         _count: { select: { sessions: true } },
       },
@@ -101,6 +109,13 @@ export class AgentNetworkService {
     const agent = await this.findAgentById(id);
     await this.prisma.agent.delete({ where: { id } });
     await this.recordAgentAudit('agent.deleted', id, { name: agent.name });
+    // Best-effort: an agent's memories must not outlive it, but a memory
+    // service outage should not block deleting the agent.
+    await this.memory
+      ?.deleteByAgent(id)
+      .catch((err: Error) =>
+        this.logger.warn(`Could not delete memories of agent ${id}: ${err.message}`),
+      );
     return { deleted: true };
   }
 
@@ -115,7 +130,9 @@ export class AgentNetworkService {
         agentId,
         mcpToolId: dto.mcpToolId,
       },
-      include: { mcpTool: { select: { id: true, toolName: true, toolDescription: true } } },
+      include: {
+        mcpTool: { select: { id: true, toolName: true, toolDescription: true, mcpServerId: true } },
+      },
     });
     await this.recordAgentAudit('agent.tool_binding.created', agentId, {
       bindingId: binding.id,
@@ -161,7 +178,9 @@ export class AgentNetworkService {
     });
     return this.prisma.agentMcpBinding.findMany({
       where: { agentId },
-      include: { mcpTool: { select: { id: true, toolName: true, toolDescription: true } } },
+      include: {
+        mcpTool: { select: { id: true, toolName: true, toolDescription: true, mcpServerId: true } },
+      },
     });
   }
 

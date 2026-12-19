@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { maskedConfigJson } from '@/lib/mask-config';
 import { getErrorMessage } from '@/lib/utils';
 import { PageHeader, DataTableShell, StatusBadge } from '@/components/shared';
 import { useCredentialsStore } from '@/stores';
@@ -35,14 +36,6 @@ const authTypeLabel = (v: string) => authTypes.find((t) => t.value === v)?.label
 const CONFIG_PLACEHOLDER =
   '{\n  "key_name": "X-API-Key",\n  "key_value": "sk-...",\n  "key_location": "header"\n}';
 
-/** Mask every string value in a config object, returning pretty JSON. */
-function maskedConfigJson(config: Record<string, unknown>): string {
-  const masked: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(config)) {
-    masked[k] = typeof v === 'string' ? '•'.repeat(Math.min(Math.max(v.length, 8), 24)) : v;
-  }
-  return JSON.stringify(masked, null, 2);
-}
 
 const statusOptions = ['active', 'inactive'] as const;
 
@@ -134,7 +127,7 @@ export function IdentityPage() {
       header: 'Actions',
       accessor: (row: Credential) => (
         <DropdownMenu>
-          <DropdownMenuTrigger className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent">
+          <DropdownMenuTrigger aria-label="Row actions" className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent">
             <MoreHorizontal className="h-4 w-4" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">

@@ -122,7 +122,11 @@ export function LogsPage() {
     const controller = new AbortController();
     const token = localStorage.getItem('auth_token');
 
-    void streamAuditLogs(controller, token, appendLog);
+    streamAuditLogs(controller, token, appendLog).catch((err: unknown) => {
+      // Turning "Live" off aborts the fetch; that is expected, not an error.
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
+      console.warn('Live log stream stopped', err);
+    });
     return () => controller.abort();
   }, [appendLog, live]);
 

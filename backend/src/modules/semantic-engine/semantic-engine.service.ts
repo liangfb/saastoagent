@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { AsyncTaskType, type Prisma } from '@prisma/client';
@@ -13,6 +18,7 @@ import {
 import type { CreateOpenapiSourceDto, UpdateOpenapiSourceDto } from './dto/openapi-source.dto';
 import type { UpdateMcpToolEnabledDto } from './dto/mcp-server.dto';
 import { McpServerDeployer } from './k8s/mcp-server-deployer';
+import { safeErrorReason } from '../shared/error-reason';
 import type { ToolManifest } from './k8s/manifest-builder';
 import {
   buildInputSchema,
@@ -200,9 +206,26 @@ export class SemanticEngineService {
 
   async deleteOpenapiSource(id: string) {
     const source = await this.findOpenapiSourceById(id);
+    // Remove each MCP server's K8s resources first: deleting the DB rows alone
+    // left Deployments/Services/ConfigMaps running as unreachable orphans.
+    const servers = await this.prisma.mcpServer.findMany({
+      where: { openapiSourceId: id },
+      select: { id: true },
+    });
+    const namespace = process.env.K8S_NAMESPACE ?? 'agentic-mesh';
+    for (const server of servers) {
+      try {
+        await this.deployer.destroy({ mcpServerId: server.id, namespace });
+      } catch (err) {
+        throw new ServiceUnavailableException(
+          `Could not remove the MCP server resources from Kubernetes; the API was not deleted. ${safeErrorReason(err)}`,
+        );
+      }
+    }
     await this.prisma.openapiSource.delete({ where: { id } });
     await this.recordAudit('openapi.source.deleted', 'openapi_source', id, {
       name: source.name,
+      mcpServersRemoved: servers.length,
     });
     return { deleted: true };
   }

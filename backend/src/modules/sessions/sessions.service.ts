@@ -1,4 +1,11 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  BadGatewayException,
+  HttpException,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import {
@@ -14,7 +21,9 @@ import { MemoryService } from '../agent-network/memory/memory.service';
 import { MastraClientService } from '../shared/mastra-client.service';
 import { createReActAgentInstance } from '../agent-network/agents/react.agent';
 import { SessionStreamBroker } from './session-stream.broker';
-import { ExecutionContextManager } from './execution-context.manager';
+import { ExecutionContextManager, ExecutionLimitExceededError } from './execution-context.manager';
+import { HISTORY_LIMIT, toConversationHistory } from './conversation-history';
+import { safeErrorReason } from '../shared/error-reason';
 import { LangfuseService } from '../observability/langfuse.service';
 import { AuditLogService } from '../observability/audit-log.service';
 import { hashForAudit, sanitizeForAudit } from '../observability/audit-log.utils';
@@ -27,6 +36,16 @@ type BindingWithTool = {
   id: string;
   mcpTool: McpTool & { mcpServer: { serverConfig: unknown } };
 };
+
+/** First HttpException in an error's `cause` chain (depth-limited), if any. */
+function findHttpException(err: unknown): HttpException | null {
+  let current: unknown = err;
+  for (let depth = 0; current && depth < 10; depth++) {
+    if (current instanceof HttpException) return current;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return null;
+}
 
 @Injectable()
 export class SessionsService {
@@ -111,9 +130,15 @@ export class SessionsService {
       throw new NotFoundException(`Session ${sessionId} not found`);
     }
     if (!session.agent) throw new BadRequestException('Session has no agent assigned');
-    if (!session.agent.llmConfig) {
-      throw new BadRequestException('Agent has no LLM config assigned');
-    }
+    const llmConfig = await this.resolveAgentLlmConfig(session.agent.llmConfig);
+
+    // Recent turns of this session, read before this turn's message is stored.
+    const priorRows = await this.prisma.message.findMany({
+      where: { sessionId },
+      orderBy: { createdAt: 'desc' },
+      take: HISTORY_LIMIT,
+      select: { role: true, content: true },
+    });
 
     const userMessage = await this.prisma.message.create({
       data: { sessionId, role: 'user', content: dto.content },
@@ -142,10 +167,10 @@ export class SessionsService {
 
     try {
       // 1. Load memories (best-effort; swallow errors)
+      // Memories are recalled per user x agent across all sessions.
       const memoryContext = await this.loadMemoryContext(
         session.userId,
         session.agent.id,
-        sessionId,
         dto.content,
       );
 
@@ -179,18 +204,22 @@ export class SessionsService {
       });
 
       const model = this.mastra.resolveModel(
-        session.agent.llmConfig.provider,
-        session.agent.llmConfig.modelId,
+        llmConfig.provider,
+        llmConfig.modelId,
       );
       const agent = createReActAgentInstance(session.agent.name, model, systemPrompt, mastraTools);
 
       const generation = trace.generation({
         name: `${session.agent.name}.generate`,
-        model: `${session.agent.llmConfig.provider}:${session.agent.llmConfig.modelId}`,
+        model: `${llmConfig.provider}:${llmConfig.modelId}`,
         input: dto.content,
       });
 
-      const result = await (agent as any).generateLegacy(dto.content);
+      const conversation = toConversationHistory([
+        ...[...priorRows].reverse(),
+        { role: 'user', content: dto.content },
+      ]);
+      const result = await (agent as any).generateLegacy(conversation);
       const responseText: string = result.text ?? '';
 
       generation.end({ output: responseText, usage: (result as any).usage });
@@ -216,14 +245,10 @@ export class SessionsService {
         },
       });
 
-      // 6. Store memory (best-effort)
-      await this.storeMemory(
-        session.userId,
-        session.agent.id,
-        sessionId,
-        dto.content,
-        responseText,
-      );
+      // 6. Store memory in the background: it is best-effort, and mem0 can take
+      // tens of seconds (LLM extraction, OpenSearch) — the reply must not wait,
+      // or a proxy timeout turns a finished answer into an error.
+      void this.storeMemory(session.userId, session.agent.id, sessionId, dto.content, responseText);
 
       // 7. Finalize
       this.broker.emit(sessionId, {
@@ -235,7 +260,7 @@ export class SessionsService {
       });
       await this.contexts.complete(context.id);
       trace.update({ output: responseText });
-      await this.langfuse.flush();
+      this.flushTraces();
 
       return {
         content: responseText,
@@ -248,8 +273,15 @@ export class SessionsService {
       this.broker.emit(sessionId, { type: 'error', data: { message } });
       await this.contexts.terminate(context.id, 'cancelled' as any, message).catch(() => undefined);
       trace.update({ output: null, metadata: { error: message } });
-      await this.langfuse.flush();
-      throw err;
+      this.flushTraces();
+      // Mastra wraps errors raised inside tools (MastraError -> ToolExecutionError
+      // -> ...), so look down the cause chain for a deliberate HTTP error such
+      // as ExecutionLimitExceededError (403) before falling back to 502.
+      const httpError = findHttpException(err);
+      if (httpError) throw httpError;
+      throw new BadGatewayException(
+        `The agent could not complete this request: ${safeErrorReason(err)}. Trace ID: ${traceId}`,
+      );
     }
   }
 
@@ -323,6 +355,7 @@ export class SessionsService {
             inputSchema: t.inputSchema,
           },
           {
+            isFatal: (err) => err instanceof ExecutionLimitExceededError,
             onBefore: async ({ toolName, args }) => {
               await this.contexts.recordToolCall(contextId, t.toolId, toolName);
               await this.enforcePolicy('pre_tool', {
@@ -486,6 +519,24 @@ export class SessionsService {
     }
   }
 
+  /**
+   * The agent's own model wins; otherwise fall back to the model assigned to
+   * "agent reasoning" on the Models page (UI-created agents often have none).
+   */
+  private async resolveAgentLlmConfig<T extends { provider: string; modelId: string }>(
+    agentConfig: T | null | undefined,
+  ): Promise<T> {
+    if (agentConfig) return agentConfig;
+    const assignment = await this.prisma.llmModelAssignment.findUnique({
+      where: { usageType: 'agent_reasoning' },
+      include: { llmConfig: true },
+    });
+    if (assignment?.llmConfig) return assignment.llmConfig as unknown as T;
+    throw new BadRequestException(
+      'No model is configured for this agent. Select a model on the Agents page, or assign one to "Agent reasoning" on the Models page.',
+    );
+  }
+
   // ============================================================
   // Memory helpers (best-effort — failure must not break the chat)
   // ============================================================
@@ -493,7 +544,6 @@ export class SessionsService {
   private async loadMemoryContext(
     userId: string,
     agentId: string,
-    sessionId: string,
     query: string,
   ): Promise<string> {
     try {
@@ -501,7 +551,6 @@ export class SessionsService {
         query,
         userId,
         agentId,
-        runId: sessionId,
         limit: 10,
       });
       if (memories.length === 0) return '';
@@ -510,6 +559,13 @@ export class SessionsService {
       this.logger.debug(`Memory search failed: ${(err as Error).message}`);
       return '';
     }
+  }
+
+  /** Sends buffered traces without holding up the response. */
+  private flushTraces(): void {
+    Promise.resolve()
+      .then(() => this.langfuse.flush())
+      .catch((err) => this.logger.debug(`Trace flush failed: ${(err as Error).message}`));
   }
 
   private async storeMemory(
@@ -524,11 +580,11 @@ export class SessionsService {
       await this.memory.store({
         userId,
         agentId,
-        runId: sessionId,
         messages: [
           { role: 'user', content: userContent },
           { role: 'assistant', content: assistantContent },
         ],
+        metadata: { sourceSessionId: sessionId },
       });
     } catch (err) {
       this.logger.debug(`Memory store failed: ${(err as Error).message}`);

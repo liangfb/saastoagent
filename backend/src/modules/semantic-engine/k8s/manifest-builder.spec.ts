@@ -108,4 +108,23 @@ describe('ManifestBuilder', () => {
     expect(hashB).toMatch(/^[a-f0-9]{16}$/);
     expect(hashA).not.toBe(hashB);
   });
+
+  it('changes the config hash when a different credential is attached', () => {
+    const cred = (version: string) => ({
+      authType: 'api_key' as const,
+      data: { API_KEY_NAME: 'X-API-Key', API_KEY_VALUE: 'v', API_KEY_LOCATION: 'header' },
+      version,
+    });
+    const hash = (inp: ManifestInputs) =>
+      buildDeployment(inp).spec?.template.metadata?.annotations?.['agentic-mesh/config-hash'];
+    const a = hash({ ...base, credentialSecret: cred('cred-a:2026-12-01T00:00:00.000Z') });
+    const b = hash({ ...base, credentialSecret: cred('cred-b:2026-12-01T00:00:00.000Z') });
+    expect(a).not.toBe(b);
+    // the hash never embeds secret values: only the credential's id/version feeds it
+    const sameVersionOtherValue = hash({
+      ...base,
+      credentialSecret: { ...cred('cred-a:2026-12-01T00:00:00.000Z'), data: { API_KEY_VALUE: 'other' } },
+    });
+    expect(sameVersionOtherValue).toBe(a);
+  });
 });

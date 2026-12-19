@@ -10,6 +10,20 @@ import {
   V1Pod,
 } from '@kubernetes/client-node';
 
+/**
+ * Whether there is a real cluster to talk to. Without a kubeconfig the client
+ * library silently falls back to `http://localhost:8080` (name `cluster`), which
+ * in local dev is nothing at all, so that fallback counts as "not configured".
+ */
+export function isClusterConfigured(
+  cluster: { name?: string; server?: string } | null | undefined,
+  inCluster: boolean,
+): boolean {
+  if (inCluster) return true;
+  if (!cluster) return false;
+  return !(cluster.name === 'cluster' && cluster.server === 'http://localhost:8080');
+}
+
 @Injectable()
 export class K8sService {
   private readonly logger = new Logger(K8sService.name);
@@ -26,7 +40,19 @@ export class K8sService {
     }
     this.core = this.kc.makeApiClient(CoreV1Api);
     this.apps = this.kc.makeApiClient(AppsV1Api);
+    // Outside a cluster without a kubeconfig (local dev) there is nothing to
+    // manage; cleanup then becomes a no-op instead of a connection error.
+    const inCluster = Boolean(process.env.KUBERNETES_SERVICE_HOST);
+    this.clusterConfigured = isClusterConfigured(this.kc.getCurrentCluster(), inCluster);
+    if (!this.clusterConfigured) {
+      this.logger.warn(
+        'No Kubernetes cluster configured (no in-cluster env, no kubeconfig): MCP resource cleanup is skipped',
+      );
+    }
   }
+
+  /** False when running outside a cluster with no kubeconfig context. */
+  private clusterConfigured: boolean;
 
   async applyConfigMap(ns: string, cm: V1ConfigMap): Promise<void> {
     const name = cm.metadata?.name;
@@ -53,6 +79,15 @@ export class K8sService {
       } else {
         throw err;
       }
+    }
+  }
+
+  /** Deletes a Secret by name; a Secret that is already gone is not an error. */
+  async deleteSecret(ns: string, name: string): Promise<void> {
+    try {
+      await this.core.deleteNamespacedSecret({ name, namespace: ns });
+    } catch (err: any) {
+      if (err?.code !== 404) throw err;
     }
   }
 
@@ -84,17 +119,33 @@ export class K8sService {
     }
   }
 
+  /**
+   * Delete every Deployment / ConfigMap / Secret / Service carrying the label
+   * selector. Resources are listed and deleted one by one: the backend Role
+   * grants `delete` but not `deletecollection`, and the old deleteCollection
+   * calls were silently rejected (leaving orphaned MCP servers). 404 counts as
+   * already deleted; any other failure is surfaced to the caller.
+   */
   async deleteByLabel(ns: string, labelSelector: string): Promise<void> {
-    await Promise.allSettled([
-      this.apps.deleteCollectionNamespacedDeployment({ namespace: ns, labelSelector }),
-      this.core.deleteCollectionNamespacedConfigMap({ namespace: ns, labelSelector }),
-      this.core.deleteCollectionNamespacedSecret({ namespace: ns, labelSelector }),
-    ]);
-    const services = await this.core.listNamespacedService({ namespace: ns, labelSelector });
-    for (const svc of services.items) {
-      const name = svc.metadata?.name;
-      if (name)
-        await this.core.deleteNamespacedService({ name, namespace: ns }).catch(() => undefined);
+    if (!this.clusterConfigured) return;
+    const names = async (list: Promise<{ items: Array<{ metadata?: { name?: string } }> }>) =>
+      (await list).items.map((i) => i.metadata?.name).filter((n): n is string => Boolean(n));
+    const ignore404 = (p: Promise<unknown>) =>
+      p.catch((err: any) => {
+        if (err?.code === 404) return undefined;
+        throw err;
+      });
+    for (const name of await names(this.apps.listNamespacedDeployment({ namespace: ns, labelSelector }))) {
+      await ignore404(this.apps.deleteNamespacedDeployment({ name, namespace: ns }));
+    }
+    for (const name of await names(this.core.listNamespacedConfigMap({ namespace: ns, labelSelector }))) {
+      await ignore404(this.core.deleteNamespacedConfigMap({ name, namespace: ns }));
+    }
+    for (const name of await names(this.core.listNamespacedSecret({ namespace: ns, labelSelector }))) {
+      await ignore404(this.core.deleteNamespacedSecret({ name, namespace: ns }));
+    }
+    for (const name of await names(this.core.listNamespacedService({ namespace: ns, labelSelector }))) {
+      await ignore404(this.core.deleteNamespacedService({ name, namespace: ns }));
     }
   }
 
@@ -183,11 +234,8 @@ export class K8sService {
     const pod: V1Pod | undefined = pods.items[0];
     const podName = pod?.metadata?.name;
     if (!podName) return '';
-    const { body } = (await this.core.readNamespacedPodLog({
-      name: podName,
-      namespace: ns,
-      tailLines,
-    } as any)) as any;
-    return typeof body === 'string' ? body : String(body ?? '');
+    // client-node 1.x resolves to the log text itself (0.x wrapped it in { body }).
+    const logs = await this.core.readNamespacedPodLog({ name: podName, namespace: ns, tailLines });
+    return typeof logs === 'string' ? logs : String(logs ?? '');
   }
 }

@@ -9,6 +9,15 @@ jest.mock('langfuse', () => ({
 import { ObservabilityService } from './observability.service';
 
 describe('ObservabilityService logs', () => {
+  it('filters actions by prefix', async () => {
+    const prisma = { auditLog: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) } };
+    const service = new ObservabilityService(prisma as any, { listTraces: jest.fn(), getTrace: jest.fn() } as any);
+    await service.findAllLogs({ action: 'policy' });
+    expect(prisma.auditLog.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ action: { startsWith: 'policy' } }) }),
+    );
+  });
+
   it('lists audit logs with scalar and JSON detail filters', async () => {
     const createdAt = new Date('2026-06-25T00:00:00.000Z');
     const prisma = {
@@ -49,7 +58,7 @@ describe('ObservabilityService logs', () => {
         skip: 10,
         take: 10,
         where: {
-          action: 'tool.call.succeeded',
+          action: { startsWith: 'tool.call.succeeded' },
           resourceType: 'mcp_tool',
           traceId: 'trace-1',
           AND: [

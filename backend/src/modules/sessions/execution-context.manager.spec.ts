@@ -1,4 +1,4 @@
-import { ExecutionContextManager } from './execution-context.manager';
+import { ExecutionContextManager, ExecutionLimitExceededError } from './execution-context.manager';
 
 const prismaMock = () => ({
   executionContext: {
@@ -60,9 +60,9 @@ describe('ExecutionContextManager', () => {
       maxDurationSeconds: 300,
       startedAt: new Date(),
     });
-    await expect(
-      mgr.recordToolCall('ctx1', 'tool-x', 'anything'),
-    ).rejects.toThrow(/max API calls/);
+    const call = mgr.recordToolCall('ctx1', 'tool-x', 'anything');
+    await expect(call).rejects.toThrow(/max API calls/);
+    await expect(call).rejects.toBeInstanceOf(ExecutionLimitExceededError);
     // Termination write should record the exceeded_limit status.
     expect(prisma.executionContext.update).toHaveBeenCalledWith({
       where: { id: 'ctx1' },

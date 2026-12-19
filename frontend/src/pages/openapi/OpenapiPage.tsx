@@ -140,8 +140,9 @@ export function OpenapiPage() {
     setError(null);
     try {
       const credentialId = form.credentialId === 'none' ? null : form.credentialId;
+      let created: OpenapiSource;
       if (mode === 'manual') {
-        await createItem({
+        created = await createItem({
           name: form.name,
           sourceType: 'manual',
           specContent: form.specContent,
@@ -150,7 +151,7 @@ export function OpenapiPage() {
           credentialId,
         } as never);
       } else {
-        await createItem({
+        created = await createItem({
           name: form.name,
           sourceType: 'url',
           sourceUrl: form.sourceUrl || null,
@@ -160,6 +161,15 @@ export function OpenapiPage() {
       }
       setOpen(false);
       resetDialog();
+      // A new API is useless until the pipeline (parse -> enhance -> MCP server)
+      // has run, so start it right away and show its progress on the detail page.
+      if (created?.id) {
+        const regenerateError = await openapiSourcesApi.regenerate(created.id).then(
+          () => null,
+          (err: unknown) => getErrorMessage(err, 'Failed to start generation'),
+        );
+        navigate(`/openapi/${created.id}`, { state: regenerateError ? { regenerateError } : undefined });
+      }
     } catch (err) {
       setError(getErrorMessage(err, 'Failed to create API'));
     } finally {
@@ -198,7 +208,7 @@ export function OpenapiPage() {
       header: 'Actions',
       accessor: (row: OpenapiSource) => (
         <DropdownMenu>
-          <DropdownMenuTrigger
+          <DropdownMenuTrigger aria-label="Row actions"
             onClick={(e) => e.stopPropagation()}
             className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent disabled:opacity-50"
           >
